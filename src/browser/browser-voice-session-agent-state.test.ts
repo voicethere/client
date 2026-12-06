@@ -353,4 +353,40 @@ describe("connectBrowserVoiceSession agent state events", () => {
       playedTextExact: false,
     });
   });
+
+  it("data_rate_limited calls onDataRateLimited once and still reaches onControlMessage", async () => {
+    const onDataRateLimited = vi.fn();
+    const onControlMessage = vi.fn();
+    const control = await connect({ onDataRateLimited, onControlMessage });
+    const payload = {
+      type: "data_rate_limited",
+      dropped: 3,
+      reason: "queue_full",
+    };
+    control.onmessage?.({ data: JSON.stringify(payload) });
+    expect(onDataRateLimited).toHaveBeenCalledTimes(1);
+    expect(onDataRateLimited).toHaveBeenCalledWith({
+      dropped: 3,
+      reason: "queue_full",
+    });
+    expect(onControlMessage).toHaveBeenCalledWith(payload);
+  });
+
+  it("a throwing onDataRateLimited does not break later messages", async () => {
+    const onDataRateLimited = vi.fn(() => {
+      throw new Error("boom");
+    });
+    const onControlMessage = vi.fn();
+    const control = await connect({ onDataRateLimited, onControlMessage });
+    control.onmessage?.({
+      data: JSON.stringify({
+        type: "data_rate_limited",
+        dropped: 1,
+        reason: "rate_limited",
+      }),
+    });
+    control.onmessage?.({ data: JSON.stringify({ type: "later", n: 5 }) });
+    expect(onDataRateLimited).toHaveBeenCalledTimes(1);
+    expect(onControlMessage).toHaveBeenCalledWith({ type: "later", n: 5 });
+  });
 });

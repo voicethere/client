@@ -5,6 +5,7 @@ import {
   parseAgentFillerEvent,
   parseAgentInterruptedEvent,
   parseAgentStateEvent,
+  parseDataRateLimitedEvent,
 } from "./agent-control-events.js";
 
 describe("agent control events", () => {
@@ -199,5 +200,52 @@ describe("parseAgentFillerEvent", () => {
     for (const payload of bad) {
       expect(parseAgentFillerEvent(payload)).toBeNull();
     }
+  });
+});
+
+describe("parseDataRateLimitedEvent", () => {
+  it("parses a valid payload", () => {
+    expect(
+      parseDataRateLimitedEvent({
+        type: "data_rate_limited",
+        dropped: 3,
+        reason: "queue_full",
+      }),
+    ).toEqual({ dropped: 3, reason: "queue_full" });
+  });
+
+  it("maps an unknown reason to rate_limited", () => {
+    expect(
+      parseDataRateLimitedEvent({
+        type: "data_rate_limited",
+        dropped: 1,
+        reason: "other",
+      }),
+    ).toEqual({ dropped: 1, reason: "rate_limited" });
+  });
+
+  it("caps dropped at MAX_SAFE_INTEGER", () => {
+    expect(
+      parseDataRateLimitedEvent({
+        type: "data_rate_limited",
+        dropped: 1e300,
+        reason: "rate_limited",
+      })?.dropped,
+    ).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("rejects wrong type and bad dropped values", () => {
+    const base = { type: "data_rate_limited", reason: "queue_full" };
+    expect(
+      parseDataRateLimitedEvent({ ...base, type: "other", dropped: 2 }),
+    ).toBeNull();
+    expect(parseDataRateLimitedEvent({ ...base, dropped: 0 })).toBeNull();
+    expect(parseDataRateLimitedEvent({ ...base, dropped: -2 })).toBeNull();
+    expect(parseDataRateLimitedEvent({ ...base, dropped: 1.5 })).toBeNull();
+    expect(parseDataRateLimitedEvent({ ...base, dropped: "3" })).toBeNull();
+    expect(
+      parseDataRateLimitedEvent({ ...base, dropped: Infinity }),
+    ).toBeNull();
+    expect(parseDataRateLimitedEvent(base)).toBeNull();
   });
 });

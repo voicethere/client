@@ -53,6 +53,19 @@ function setup(mode?: SpokenTextRevealMode) {
   return { reveal, updates, lastText };
 }
 
+describe("createAgentTextReveal (data_rate_limited)", () => {
+  it("reports no agent text for data_rate_limited, even with a text field", () => {
+    const { reveal, updates } = setup();
+    reveal.handleControlMessage({
+      type: "data_rate_limited",
+      dropped: 2,
+      reason: "queue_full",
+      text: "should never show",
+    });
+    expect(updates).toEqual([]);
+  });
+});
+
 describe("createAgentTextReveal (spoken turns, playback)", () => {
   beforeEach(() => {
     vi.useFakeTimers();

@@ -251,6 +251,25 @@ await connectBrowserSession({
 
 Agents send these events with `@voicethere/agent` 0.11+ on current runners. Older agents send none, so the callbacks simply never fire. `onControlMessage` still receives the raw payloads.
 
+## Data rate limits
+
+A session accepts a bounded amount of data-channel traffic. The server holds at most 256 pending messages or 4 MiB per session, and drops messages once you send above 400 messages per second or 1 MiB per second (short bursts of up to 800 messages or 2 MiB are allowed). When it drops some, it sends one `data_rate_limited` notice per second at most, and the client calls `onDataRateLimited`:
+
+```typescript
+await connectBrowserSession({
+  mode: "voice",
+  credentials: provision.credentials,
+  onDataRateLimited: ({ dropped, reason }) => {
+    // dropped: messages lost since the last notice (at least 1)
+    // reason: "queue_full" | "rate_limited"
+    console.warn(`server dropped ${dropped} messages (${reason})`);
+    sender.slowDown();
+  },
+});
+```
+
+Normal voice and chat use stays far below these limits, so you only see the notice when your own code sends in a tight loop. Older runners send none, so the callback never fires there. `onControlMessage` still receives the raw payload.
+
 ## Links from the agent
 
 Agents built on `@voicethere/agent` 0.22+ take links out of what they speak and send each one as an `assistant_content` message. Pass `onAgentContent` to show them, for example as a clickable link under the reply:

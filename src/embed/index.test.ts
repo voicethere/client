@@ -1611,6 +1611,23 @@ describe("createVoiceThereWidget bubbles, times, inline display and session prov
     expect(time.attrs.datetime).toBe(datetime);
   });
 
+  it("data_rate_limited never becomes a bubble, even with a text field", async () => {
+    const { onControlMessage } = await connect();
+    const before = bubbles().length;
+    onControlMessage({
+      type: "data_rate_limited",
+      dropped: 2,
+      reason: "queue_full",
+      text: "should never show",
+    });
+    expect(bubbles()).toHaveLength(before);
+    expect(
+      bubbles().some((b) =>
+        (b.textContent ?? "").includes("should never show"),
+      ),
+    ).toBe(false);
+  });
+
   it("formatWidgetTime renders 12h and 24h", () => {
     const at = new Date(2026, 10, 3, 15, 5);
     expect(formatWidgetTime(at, "12h", "en-US")).toMatch(/^3:05\s?PM$/i);
