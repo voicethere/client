@@ -31,6 +31,7 @@ import {
 import type { DebugConsole } from "./debug-console.js";
 import {
   parseAgentInterruptedEvent,
+  parseDataRateLimitedEvent,
   parseAgentStateEvent,
   parseAgentContentEvent,
   parseAgentFillerEvent,
@@ -39,6 +40,7 @@ import type {
   AgentContentEvent,
   AgentFillerEvent,
   AgentInterruptedEvent,
+  DataRateLimitedEvent,
   AgentStateEvent,
 } from "../types.js";
 import {
@@ -291,6 +293,12 @@ export type BrowserVoiceSessionOptions = {
   onAgentState?: (event: AgentStateEvent) => void;
   /** Fired when the caller cut the agent off (`agent_interrupted` on voice-control). Older agents send none. */
   onAgentInterrupted?: (event: AgentInterruptedEvent) => void;
+  /**
+   * Fired when the server dropped some of your data-channel messages because you sent faster than
+   * the session accepts (`data_rate_limited` on voice-control). At most one call per second.
+   * Slow down the sender. Older runners send none.
+   */
+  onDataRateLimited?: (event: DataRateLimitedEvent) => void;
   /**
    * Fired once per `assistant_content` message: structured content (today a https link) that belongs
    * to the reply with the same `turnId`. The URL is not part of the reply text. Older agents send none.
@@ -912,6 +920,14 @@ export async function connectBrowserVoiceSession(
         options.onAgentInterrupted?.(interrupted);
       } catch (err) {
         debug?.warn("session", "on_agent_interrupted_threw", String(err));
+      }
+    }
+    const rateLimited = parseDataRateLimitedEvent(message);
+    if (rateLimited) {
+      try {
+        options.onDataRateLimited?.(rateLimited);
+      } catch (err) {
+        debug?.warn("session", "on_data_rate_limited_threw", String(err));
       }
     }
     const content = parseAgentContentEvent(message);
@@ -1639,7 +1655,8 @@ export async function connectBrowserVoiceSession(
         message.type !== "session_error" &&
         message.type !== "agent_error" &&
         message.type !== "session_close" &&
-        message.type !== "session_reconnect_token"
+        message.type !== "session_reconnect_token" &&
+        message.type !== "data_rate_limited"
       ) {
         logDcMessage(debug, message.type ?? "json", message.text);
       }

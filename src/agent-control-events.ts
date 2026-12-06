@@ -3,6 +3,7 @@ import type {
   AgentFillerEvent,
   AgentInterruptedEvent,
   AgentStateEvent,
+  DataRateLimitedEvent,
 } from "./types.js";
 
 const AGENT_STATES = new Set([
@@ -46,6 +47,26 @@ export function parseAgentInterruptedEvent(
     event.turnId = payload.turnId;
   }
   return event;
+}
+
+/** Parse a voice-control `data_rate_limited` payload; returns null for anything else. */
+export function parseDataRateLimitedEvent(
+  payload: Record<string, unknown>,
+): DataRateLimitedEvent | null {
+  if (payload.type !== "data_rate_limited") return null;
+  const dropped = payload.dropped;
+  if (
+    typeof dropped !== "number" ||
+    !Number.isFinite(dropped) ||
+    !Number.isInteger(dropped) ||
+    dropped < 1
+  ) {
+    return null;
+  }
+  return {
+    dropped: Math.min(dropped, Number.MAX_SAFE_INTEGER),
+    reason: payload.reason === "queue_full" ? "queue_full" : "rate_limited",
+  };
 }
 
 /**

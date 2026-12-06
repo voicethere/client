@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `onDataRateLimited` option on `connectBrowserSession` and `connectBrowserVoiceSession`, with the `DataRateLimitedEvent` type and `parseDataRateLimitedEvent`. It fires when the server reports `data_rate_limited` on voice-control: it dropped some of your data-channel messages because you sent faster than the session accepts. At most one notice per second. The notice is never shown as transcript text.
+
 ## [0.25.1] - 2026-11-09
 
 ### Fixed

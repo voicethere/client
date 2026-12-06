@@ -79,3 +79,12 @@ export interface AgentInterruptedEvent {
   replyPlayedMs: number;
   playedTextExact: boolean;
 }
+
+/**
+ * The server dropped `dropped` of your data-channel messages since the last notice because you
+ * sent faster than the session accepts. At most one notice per second.
+ */
+export interface DataRateLimitedEvent {
+  dropped: number;
+  reason: "queue_full" | "rate_limited";
+}

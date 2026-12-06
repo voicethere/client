@@ -36,6 +36,7 @@ export type ConnectBrowserSessionOptions = {
   /** The only callback that reports agent text (see {@link BrowserVoiceSessionOptions.onAgentText}). */
   onAgentText?: BrowserVoiceSessionOptions["onAgentText"];
   onAgentInterrupted?: BrowserVoiceSessionOptions["onAgentInterrupted"];
+  onDataRateLimited?: BrowserVoiceSessionOptions["onDataRateLimited"];
   onAgentContent?: BrowserVoiceSessionOptions["onAgentContent"];
   onAgentFiller?: BrowserVoiceSessionOptions["onAgentFiller"];
   onBinaryMessage?: BrowserVoiceSessionOptions["onBinaryMessage"];
@@ -115,6 +116,7 @@ export async function connectBrowserSession(
     spokenTextReveal: options.spokenTextReveal,
     onAgentText: options.onAgentText,
     onAgentInterrupted: options.onAgentInterrupted,
+    onDataRateLimited: options.onDataRateLimited,
     onAgentContent: options.onAgentContent,
     onAgentFiller: options.onAgentFiller,
     onBinaryMessage: options.onBinaryMessage,
@@ -168,6 +170,7 @@ export {
   parseAgentContentEvent,
   parseAgentFillerEvent,
   parseAgentInterruptedEvent,
+  parseDataRateLimitedEvent,
   parseAgentStateEvent,
 } from "../agent-control-events.js";
 export type {
@@ -175,6 +178,7 @@ export type {
   AgentContentEvent,
   AgentFillerEvent,
   AgentInterruptedEvent,
+  DataRateLimitedEvent,
   AgentStateEvent,
   AgentStateName,
 } from "../types.js";

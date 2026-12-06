@@ -55,6 +55,7 @@ export {
   parseAgentContentEvent,
   parseAgentFillerEvent,
   parseAgentInterruptedEvent,
+  parseDataRateLimitedEvent,
   parseAgentStateEvent,
 } from "./agent-control-events.js";
 export type {
@@ -62,6 +63,7 @@ export type {
   AgentContentEvent,
   AgentFillerEvent,
   AgentInterruptedEvent,
+  DataRateLimitedEvent,
   AgentStateEvent,
   AgentStateName,
   CloudSessionCredentials,

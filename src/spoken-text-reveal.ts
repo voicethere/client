@@ -105,7 +105,8 @@ function incomingAgentTextFromControlMessage(
     type === "session_error" ||
     type === "agent_error" ||
     type === "session_close" ||
-    type === "session_reconnect_token"
+    type === "session_reconnect_token" ||
+    type === "data_rate_limited"
   ) {
     return null;
   }
