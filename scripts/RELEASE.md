@@ -5,13 +5,11 @@ Tag-driven npm publish via [`.github/workflows/ci.yml`](../.github/workflows/ci.
 ## One-time setup
 
 1. npm org **`@voicethere`** member with **read-write** publish rights (same as `@voicethere/agent` / `@voicethere/cli`).
-2. GitHub repo secret **`NPM_TOKEN`** on `voicethere/client` — automation token scoped to `@voicethere` with **Publish** permission.
-3. CI must pass `NODE_AUTH_TOKEN` into `actions/setup-node` (see workflow) so scoped publishes authenticate correctly.
+2. Publishing uses npm trusted publishing (OIDC): a trusted publisher for `@voicethere/client` on npmjs.com points at this repo and the workflow file `ci.yml`. There is no `NPM_TOKEN` secret.
 
 If publish fails with `404 Not Found - PUT @voicethere/client`:
 
-- Run `npm whoami` in the publish job log — token may be missing or read-only.
-- Confirm the token owner is in the `@voicethere` npm org with publish access.
+- Check that the trusted publisher on npmjs.com names this repo and `ci.yml` exactly, and that the job has `id-token: write`.
 - First publish can be done locally after `npm login` (org member): `npm publish --access public` from repo root on `main` after `npm run test:ci`.
 
 ## Release
