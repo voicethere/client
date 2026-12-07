@@ -71,6 +71,9 @@ jobs:
       - name: Check CHANGELOG entry script tests
         run: bash scripts/ci/check-changelog-entry.test.sh
 
+      - name: Trusted publishing guard tests
+        run: bash scripts/ci/trusted-publishing.test.sh
+
       - name: Typecheck, test, and build
         run: npm run test:ci
 
