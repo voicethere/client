@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `SESSION_CAPACITY_FULL` and `SESSION_CLIENT_LIMIT` session errors. A server `session_close` with code `capacity_full` (no room for another caller) or `client_limit` (the session already has its maximum number of callers) now reports its own terminal, non-recoverable error instead of `WEBRTC_CONNECTION_CLOSED`.
+- Optional `server_code` field on `SessionErrorEvent`. It holds the raw `code` of the server `session_close` behind the error, so codes the client does not map yet are still visible. It is absent when the close carried no code.
+
 ## [0.26.0] - 2026-12-06
 
 ### Added

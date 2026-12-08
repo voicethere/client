@@ -510,6 +510,98 @@ describe("connectBrowserVoiceSession ICE reconnect", () => {
     },
   );
 
+  it.each([
+    ["capacity_full", "SESSION_CAPACITY_FULL", "No room"],
+    ["client_limit", "SESSION_CLIENT_LIMIT", "Too many callers"],
+    ["max_session_length", "SESSION_MAX_LENGTH", "Time is up"],
+    ["idle_timeout", "SESSION_IDLE_TIMEOUT", "Idle"],
+    ["some_future_code", "WEBRTC_CONNECTION_CLOSED", "Closed"],
+  ])(
+    "reports server_code %s with session_error code %s",
+    async (serverCode, expectedCode, text) => {
+      vi.useFakeTimers();
+      const sessionErrors: SessionErrorEvent[] = [];
+      const reconnecting = vi.fn();
+      const runtime: WebRtcRuntime = {
+        WebSocket: MockWebSocket as unknown as WebRtcRuntime["WebSocket"],
+        RTCPeerConnection:
+          MockPeerConnection as unknown as WebRtcRuntime["RTCPeerConnection"],
+      };
+      const session = await connectBrowserVoiceSession({
+        credentials,
+        requestMic: false,
+        readiness: "data",
+        runtime,
+        maxAutoReconnectAttempts: 2,
+        onReconnecting: reconnecting,
+        onSessionError: (event) => sessionErrors.push(event),
+      });
+      sendOffer(MockWebSocket.instances[0]);
+      await Promise.resolve();
+      await Promise.resolve();
+      const control = openDataChannels(MockPeerConnection.instances[0]);
+      await session.waitForConnected(1_000);
+
+      control.onmessage?.({
+        data: JSON.stringify({
+          type: "session_close",
+          code: serverCode,
+          message: text,
+        }),
+      });
+      await Promise.resolve();
+
+      expect(sessionErrors).toHaveLength(1);
+      expect(sessionErrors[0]).toMatchObject({
+        code: expectedCode,
+        message: text,
+        server_code: serverCode,
+        recoverable: false,
+      });
+      expect(session.getConnectionState()).toBe("closed");
+
+      const wsCountBefore = MockWebSocket.instances.length;
+      MockPeerConnection.instances[0].fail();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(8_000);
+      await Promise.resolve();
+
+      expect(reconnecting).not.toHaveBeenCalled();
+      expect(MockWebSocket.instances.length).toBe(wsCountBefore);
+      expect(sessionErrors).toHaveLength(1);
+    },
+  );
+
+  it("omits server_code when session_close carries no code", async () => {
+    vi.useFakeTimers();
+    const sessionErrors: SessionErrorEvent[] = [];
+    const runtime: WebRtcRuntime = {
+      WebSocket: MockWebSocket as unknown as WebRtcRuntime["WebSocket"],
+      RTCPeerConnection:
+        MockPeerConnection as unknown as WebRtcRuntime["RTCPeerConnection"],
+    };
+    const session = await connectBrowserVoiceSession({
+      credentials,
+      requestMic: false,
+      readiness: "data",
+      runtime,
+      maxAutoReconnectAttempts: 2,
+      onSessionError: (event) => sessionErrors.push(event),
+    });
+    sendOffer(MockWebSocket.instances[0]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const control = openDataChannels(MockPeerConnection.instances[0]);
+    await session.waitForConnected(1_000);
+
+    control.onmessage?.({ data: JSON.stringify({ type: "session_close" }) });
+    await Promise.resolve();
+
+    expect(sessionErrors).toHaveLength(1);
+    expect(sessionErrors[0].code).toBe("WEBRTC_CONNECTION_CLOSED");
+    expect(sessionErrors[0]).not.toHaveProperty("server_code");
+  });
+
   it("updates join token from session_reconnect_token and uses it on explicit reconnect", async () => {
     const runtime: WebRtcRuntime = {
       WebSocket: MockWebSocket as unknown as WebRtcRuntime["WebSocket"],
