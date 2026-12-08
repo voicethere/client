@@ -19,6 +19,8 @@ export const REMOTE_SESSION_ERROR_CODES = [
   "IDLE_TIMEOUT_CALLBACK_TIMED_OUT",
   "SESSION_IDLE_TIMEOUT",
   "SESSION_MAX_LENGTH",
+  "SESSION_CAPACITY_FULL",
+  "SESSION_CLIENT_LIMIT",
 ] as const;
 
 export const LOCAL_SESSION_ERROR_CODES = [
@@ -48,6 +50,8 @@ export type SessionErrorEvent = {
   build_id?: string;
   stack?: string;
   recoverable?: boolean;
+  /** Raw `code` of the server `session_close` that ended the session, when it sent one. */
+  server_code?: string;
   customer_context?: Record<string, unknown>;
   occurred_at?: string;
 };

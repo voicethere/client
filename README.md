@@ -139,6 +139,15 @@ In `@voicethere/agent`, call `disconnectClient(sessionId, { reason })` to kick a
 
 **Session time limit.** When a session reaches its maximum length (the project's `max_session_minutes`, or a limit the agent set for that session), the server sends one `session_close` with code `max_session_length`. The client reports a terminal session error `SESSION_MAX_LENGTH` and does not reconnect. Its `message` is the close reason the project or the agent configured, or `Session reached its time limit` when none was sent.
 
+**Refused callers.** When the server cannot take a caller it sends a `session_close` on that caller's own control channel and disconnects. The client reports a terminal session error and does not reconnect.
+
+| `session_error` code    | Server close code | Meaning                                                |
+| ----------------------- | ----------------- | ------------------------------------------------------ |
+| `SESSION_CAPACITY_FULL` | `capacity_full`   | The server has no room for another caller.             |
+| `SESSION_CLIENT_LIMIT`  | `client_limit`    | The session already has its maximum number of callers. |
+
+Every `session_error` caused by a server `session_close` also carries `server_code`, the raw close code. A code the client does not know yet still arrives as `WEBRTC_CONNECTION_CLOSED`, with `server_code` telling you what the server sent. `server_code` is absent when the server sent no code.
+
 Configure idle timeouts per project in the dashboard **Session settings** panel or `voicethere projects session-settings set`.
 
 ## Session error events

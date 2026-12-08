@@ -1008,20 +1008,32 @@ export async function connectBrowserVoiceSession(
       const maxLength =
         closeCode === "max_session_length" ||
         closeReason === "max_session_length";
+      const capacityFull = closeCode === "capacity_full";
+      const clientLimit = closeCode === "client_limit";
       notifySessionError({
         type: "session_error",
         code: idleTimeout
           ? "SESSION_IDLE_TIMEOUT"
           : maxLength
             ? "SESSION_MAX_LENGTH"
-            : "WEBRTC_CONNECTION_CLOSED",
+            : capacityFull
+              ? "SESSION_CAPACITY_FULL"
+              : clientLimit
+                ? "SESSION_CLIENT_LIMIT"
+                : "WEBRTC_CONNECTION_CLOSED",
         message: idleTimeout
           ? (closeMessage ?? "Session ended due to idle timeout")
           : maxLength
             ? (closeMessage ?? "Session reached its time limit")
-            : (closeMessage ?? "WebRTC session closed by server"),
+            : capacityFull
+              ? (closeMessage ?? "The server has no room for another caller")
+              : clientLimit
+                ? (closeMessage ??
+                  "The session already has the maximum number of callers")
+                : (closeMessage ?? "WebRTC session closed by server"),
         session_id: orchestratorSessionId,
         recoverable: false,
+        ...(closeCode !== undefined ? { server_code: closeCode } : {}),
         occurred_at: new Date().toISOString(),
       });
       debug?.info(
