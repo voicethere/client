@@ -146,7 +146,7 @@ In `@voicethere/agent`, call `disconnectClient(sessionId, { reason })` to kick a
 | `SESSION_CAPACITY_FULL` | `capacity_full`   | The server has no room for another caller.             |
 | `SESSION_CLIENT_LIMIT`  | `client_limit`    | The session already has its maximum number of callers. |
 
-Every `session_error` caused by a server `session_close` also carries `server_code`, the raw close code. A code the client does not know yet still arrives as `WEBRTC_CONNECTION_CLOSED`, with `server_code` telling you what the server sent. `server_code` is absent when the server sent no code.
+A `session_error` caused by a server `session_close` that has a code also carries `server_code`, the raw close code. A code the client does not know yet still arrives as `WEBRTC_CONNECTION_CLOSED`, and `server_code` shows what the server sent.
 
 Configure idle timeouts per project in the dashboard **Session settings** panel or `voicethere projects session-settings set`.
 

@@ -521,6 +521,7 @@ describe("connectBrowserVoiceSession ICE reconnect", () => {
     async (serverCode, expectedCode, text) => {
       vi.useFakeTimers();
       const sessionErrors: SessionErrorEvent[] = [];
+      const reconnecting = vi.fn();
       const runtime: WebRtcRuntime = {
         WebSocket: MockWebSocket as unknown as WebRtcRuntime["WebSocket"],
         RTCPeerConnection:
@@ -532,6 +533,7 @@ describe("connectBrowserVoiceSession ICE reconnect", () => {
         readiness: "data",
         runtime,
         maxAutoReconnectAttempts: 2,
+        onReconnecting: reconnecting,
         onSessionError: (event) => sessionErrors.push(event),
       });
       sendOffer(MockWebSocket.instances[0]);
@@ -556,6 +558,17 @@ describe("connectBrowserVoiceSession ICE reconnect", () => {
         server_code: serverCode,
         recoverable: false,
       });
+      expect(session.getConnectionState()).toBe("closed");
+
+      const wsCountBefore = MockWebSocket.instances.length;
+      MockPeerConnection.instances[0].fail();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(8_000);
+      await Promise.resolve();
+
+      expect(reconnecting).not.toHaveBeenCalled();
+      expect(MockWebSocket.instances.length).toBe(wsCountBefore);
+      expect(sessionErrors).toHaveLength(1);
     },
   );
 
