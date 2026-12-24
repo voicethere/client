@@ -2,10 +2,12 @@
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-25
+
 ### Added
 
 - Embed widget option `visitorConsent` and methods `setVisitorConsent(boolean)` and `getVisitorId()`. With consent, the widget keeps an anonymous visitor ID in `localStorage` and sends it when a session starts, so returning visitors can be recognised. Without consent nothing is stored or sent, and `false` deletes the stored ID.
-- `visitorId` option on `startSession()`. It is sent as `visitor_id` and never logged.
+- `visitorId` option on `startSession()`. It is sent as `visitor_id` and never logged. The server ignores it when the start names a user (`endUser` or `endUserToken`).
 
 ### Fixed
 
