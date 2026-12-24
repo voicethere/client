@@ -169,7 +169,9 @@ export type VoiceThereWidgetOptions = {
    * and never breaks the widget.
    *
    * Called with the live session after each connect and after a same-session
-   * reconnect, and with `null` when the session is gone.
+   * reconnect, and with `null` when the session is gone. The host can call
+   * `sendToAgent`, `sendChat` and `identify` right away: messages wait until the
+   * control channel is open.
    */
   onSession?: (session: BrowserSession | null) => void;
   /** Called once per session when it ends (disconnect, lost connection, session error, destroy). */
@@ -1145,8 +1147,20 @@ function buildVoiceThereWidget(
   let session: Awaited<ReturnType<typeof connectBrowserSession>> | null = null;
   // Set when the current session has been reported to onSessionEnd.
   let sessionEndReported = true;
+  // Typed messages the session still holds back because its control channel is not open yet.
+  let waitingChats: { bubble: HTMLDivElement | null; text: string }[] = [];
+  /** The session ended before they went out: back to the input, as after a failed send. */
+  const restoreWaitingChats = () => {
+    if (waitingChats.length === 0) return;
+    for (const { bubble } of waitingChats) bubble?.remove();
+    input.value = [...waitingChats.map((chat) => chat.text), input.value]
+      .filter(Boolean)
+      .join(" ");
+    waitingChats = [];
+  };
   const reportSessionEnd = (info: VoiceThereWidgetSessionEnd) => {
     if (sessionEndReported) return;
+    restoreWaitingChats();
     sessionEndReported = true;
     callHost(runtime.onSession, null);
     callHost(runtime.onSessionEnd, info);
@@ -1440,6 +1454,7 @@ function buildVoiceThereWidget(
         });
       },
       onConnectionStatus: (connectionStatus) => {
+        if (connectionStatus.controlChannelOpen) waitingChats = [];
         const recovery = connectionStatus.recovery;
         const previousState = lastRecoveryState;
         lastRecoveryState = recovery?.state;
@@ -1572,8 +1587,10 @@ function buildVoiceThereWidget(
     if (event.key !== "Enter" || !session) return;
     const text = input.value.trim();
     if (!text) return;
+    const waits = !session.getConnectionStatus().controlChannelOpen;
     session.sendChat(text);
-    addBubble("outgoing", "chat", text);
+    const bubble = addBubble("outgoing", "chat", text);
+    if (waits) waitingChats.push({ bubble, text });
     input.value = "";
   });
 

@@ -410,6 +410,7 @@ export type BrowserVoiceSession = {
   /**
    * Attach (or change) the end user of a running session. Resolves with the
    * verified user, then nudges the agent with `session_identity_refresh`.
+   * Can be called right after `onSession`.
    * Needs `apiBase` and `projectId` in the connect options.
    */
   identify: (input: EndUserIdentifyInput) => Promise<EndUserIdentifyResult>;
@@ -417,11 +418,20 @@ export type BrowserVoiceSession = {
   logout: () => Promise<PeerCloseResult>;
   /** Ask the server to close this WebRTC leg (graceful close signal on voice-control). */
   sendCloseSignal: (reason?: string) => void;
+  /** Text for the agent to speak, on voice-control. Waits like {@link sendToAgent}. */
   sendSpeak: (text: string) => void;
+  /** Chat text on voice-control. Waits like {@link sendToAgent}. */
   sendChat: (text: string) => void;
-  /** JSON on voice-control (same as sendChat for `{ type: 'chat' }`). */
+  /**
+   * JSON on voice-control (same as sendChat for `{ type: 'chat' }`).
+   *
+   * Can be called right after `onSession` or `waitForConnected()`. Until the control channel of
+   * a connection has opened, messages wait (at most 64 messages and 64 KiB; more throws) and
+   * go out in call order. They are dropped if the session ends first. Throws once an
+   * opened channel is closed, for example during an outage.
+   */
   sendToAgent: (payload: Record<string, unknown>) => void;
-  /** Binary on voice-control data channel. */
+  /** Binary on voice-control data channel. Waits like {@link sendToAgent}. */
   sendBinary: (data: ArrayBuffer | Uint8Array) => void;
   /** Binary on voicethere-sync data channel (throws if channel not open). */
   sendSyncBinary: (data: ArrayBuffer | Uint8Array) => void;
@@ -476,6 +486,13 @@ export type BrowserVoiceSession = {
 function defaultPeerId(): string {
   return `client-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+/**
+ * Limits for messages sent before the voice-control channel has opened. 64 KiB is also the
+ * WebRTC default for the largest single data-channel message (RFC 8841).
+ */
+const CONTROL_QUEUE_MAX_MESSAGES = 64;
+const CONTROL_QUEUE_MAX_BYTES = 64 * 1024;
 
 function toArrayBuffer(data: ArrayBuffer | Uint8Array): ArrayBuffer {
   if (data instanceof ArrayBuffer) return data;
@@ -572,6 +589,10 @@ export async function connectBrowserVoiceSession(
   let pc: RTCPeerConnection | null = null;
   let controlChannel: RTCDataChannel | null = null;
   let syncChannel: RTCDataChannel | null = null;
+  /** The control channel of the current connection has not opened yet: host messages wait. */
+  let awaitingControlOpen = true;
+  let queuedControlMessages: (string | ArrayBuffer)[] = [];
+  let queuedControlBytes = 0;
   let micStream: MediaStream | null = null;
   let micMuted = false;
   let micRtpSender: RTCRtpSender | null = null;
@@ -905,9 +926,21 @@ export async function connectBrowserVoiceSession(
     emitSessionError(options.onSessionError, event);
   };
 
+  /** The control channel will not open any more: sends throw again, waiting messages are lost. */
+  const dropQueuedControlMessages = (): void => {
+    awaitingControlOpen = false;
+    const count = queuedControlMessages.length;
+    queuedControlMessages = [];
+    queuedControlBytes = 0;
+    if (count > 0) {
+      debug?.warn("dc", "queued_messages_dropped", `count=${count}`);
+    }
+  };
+
   const markTerminalRemoteSessionError = (event: SessionErrorEvent): void => {
     if (event.recoverable === false) {
       gracefulDisconnect = true;
+      dropQueuedControlMessages();
     }
   };
 
@@ -1003,6 +1036,7 @@ export async function connectBrowserVoiceSession(
     }
     if (message.type === "session_close") {
       gracefulDisconnect = true;
+      dropQueuedControlMessages();
       const closeCode =
         typeof message.code === "string" ? message.code : undefined;
       const closeReason =
@@ -1585,6 +1619,7 @@ export async function connectBrowserVoiceSession(
       ? new WebRtcConnectRetryError(error.message)
       : error;
     if (!retriable) {
+      dropQueuedControlMessages();
       pendingConnectFailure = wrapped;
     }
     rejectConnected?.(wrapped);
@@ -1798,6 +1833,7 @@ export async function connectBrowserVoiceSession(
       replacementBlockedResult = closeResult;
       quarantinedPc = localPc;
       terminalDisconnectResult = closeResult;
+      dropQueuedControlMessages();
       return closeResult;
     }
     return closeResult;
@@ -1819,18 +1855,16 @@ export async function connectBrowserVoiceSession(
     const isChannelCurrent = (): boolean =>
       isPcCurrent() && binding.getAssigned() === channel;
 
-    const markOpen = () => {
-      if (!isChannelCurrent()) return;
-      updateConnectionSnapshot({ [binding.openField]: true });
-    };
-
-    channel.onopen = () => {
-      if (!isChannelCurrent()) return;
+    let opened = false;
+    const handleOpen = () => {
+      if (opened || !isChannelCurrent()) return;
+      opened = true;
       debug?.info("dc", "open", binding.label);
-      markOpen();
-      binding.onOpen?.(channel);
+      updateConnectionSnapshot({ [binding.openField]: true });
+      // A status callback can have ended the session.
+      if (isChannelCurrent()) binding.onOpen?.(channel);
     };
-    if (channel.readyState === "open") markOpen();
+    channel.onopen = handleOpen;
 
     channel.onclose = () => {
       if (!isChannelCurrent()) return;
@@ -1845,6 +1879,32 @@ export async function connectBrowserVoiceSession(
     };
 
     wireBinaryChannel(channel, binding.kind, isChannelCurrent);
+    // Some runtimes hand over a channel that is open already; its open event may still follow.
+    if (channel.readyState === "open") handleOpen();
+  };
+
+  /** Sends what the host sent before the channel opened, in call order, then opens the way. */
+  const flushQueuedControlMessages = (channel: RTCDataChannel): void => {
+    let sent = 0;
+    let failed = 0;
+    for (;;) {
+      const message = queuedControlMessages.shift();
+      if (message === undefined) break;
+      try {
+        channel.send(message as string);
+        sent += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    queuedControlBytes = 0;
+    awaitingControlOpen = false;
+    if (sent > 0) {
+      debug?.info("dc", "queued_messages_sent", `count=${sent}`);
+    }
+    if (failed > 0) {
+      debug?.warn("dc", "queued_messages_dropped", `count=${failed}`);
+    }
   };
 
   const wireControl = (channel: RTCDataChannel, isPcCurrent: () => boolean) => {
@@ -1859,13 +1919,19 @@ export async function connectBrowserVoiceSession(
           controlChannel = next;
         },
         onOpen: (openChannel) => {
-          if (!options.customerContext) return;
-          openChannel.send(
-            JSON.stringify({
-              type: "session_hello",
-              customer_context: options.customerContext,
-            }),
-          );
+          try {
+            if (options.customerContext) {
+              openChannel.send(
+                JSON.stringify({
+                  type: "session_hello",
+                  customer_context: options.customerContext,
+                }),
+              );
+            }
+          } finally {
+            // After the hello, which the agent's start depends on.
+            flushQueuedControlMessages(openChannel);
+          }
         },
       },
       isPcCurrent,
@@ -1943,6 +2009,9 @@ export async function connectBrowserVoiceSession(
           : {}),
       });
       pc = localPc;
+      // A new connection brings a new control channel. Messages that still wait for the first
+      // one stay queued: they were never sent.
+      awaitingControlOpen = true;
       activePcGeneration = offerGeneration;
       const boundGeneration = offerGeneration;
       const isPcCurrent = (): boolean =>
@@ -2628,6 +2697,38 @@ export async function connectBrowserVoiceSession(
     return controlChannel;
   };
 
+  /**
+   * Every host message on voice-control. Voice sessions are ready with their audio, which can
+   * be before the channel opens; until then messages wait here in call order.
+   */
+  const sendControl = (data: string | ArrayBuffer): void => {
+    if (!awaitingControlOpen || gracefulDisconnect) {
+      requireOpenControl().send(data as string);
+      return;
+    }
+    const bytes =
+      typeof data === "string"
+        ? new TextEncoder().encode(data).byteLength
+        : data.byteLength;
+    const maxMessageSize = pc?.sctp?.maxMessageSize;
+    if (maxMessageSize && bytes > maxMessageSize) {
+      throw new TypeError(
+        `message of ${bytes} bytes exceeds the data channel limit of ${maxMessageSize} bytes`,
+      );
+    }
+    if (
+      queuedControlMessages.length >= CONTROL_QUEUE_MAX_MESSAGES ||
+      queuedControlBytes + bytes > CONTROL_QUEUE_MAX_BYTES
+    ) {
+      throw new Error(
+        `voice-control data channel is not open yet and its send queue is full (at most ${CONTROL_QUEUE_MAX_MESSAGES} messages and ${CONTROL_QUEUE_MAX_BYTES} bytes)`,
+      );
+    }
+    // Binary data is copied: the caller may reuse its buffer.
+    queuedControlMessages.push(typeof data === "string" ? data : data.slice(0));
+    queuedControlBytes += bytes;
+  };
+
   const requireOpenSync = (): RTCDataChannel => {
     if (!syncChannel || syncChannel.readyState !== "open") {
       throw new Error("voicethere-sync data channel is not open");
@@ -2842,15 +2943,15 @@ export async function connectBrowserVoiceSession(
       }
     },
     sendSpeak: (text: string) => {
-      requireOpenControl().send(JSON.stringify({ type: "speak", text }));
+      sendControl(JSON.stringify({ type: "speak", text }));
       debug?.info("dc", "speak", text);
     },
     sendChat: (text: string) => {
-      requireOpenControl().send(JSON.stringify({ type: "chat", text }));
+      sendControl(JSON.stringify({ type: "chat", text }));
       debug?.info("dc", "chat", text);
     },
     sendToAgent: (payload: Record<string, unknown>) => {
-      requireOpenControl().send(JSON.stringify(payload));
+      sendControl(JSON.stringify(payload));
       const payloadType = String(payload.type ?? "payload");
       if (HIGH_FREQUENCY_DC_TYPES.has(payloadType)) {
         debug?.debug("dc", "json", payloadType);
@@ -2859,7 +2960,7 @@ export async function connectBrowserVoiceSession(
       }
     },
     sendBinary: (data: ArrayBuffer | Uint8Array) => {
-      requireOpenControl().send(toArrayBuffer(data));
+      sendControl(toArrayBuffer(data));
       debug?.debug("dc", "binary_send", `control:${data.byteLength}b`);
     },
     sendSyncBinary: (data: ArrayBuffer | Uint8Array) => {
@@ -2901,9 +3002,7 @@ export async function connectBrowserVoiceSession(
         }
       }
       try {
-        requireOpenControl().send(
-          JSON.stringify({ type: "session_identity_refresh" }),
-        );
+        sendControl(JSON.stringify({ type: "session_identity_refresh" }));
       } catch (error) {
         debug?.warn(
           "session",
@@ -2928,6 +3027,7 @@ export async function connectBrowserVoiceSession(
     },
     sendCloseSignal: (reason?: string) => {
       gracefulDisconnect = true;
+      dropQueuedControlMessages();
       requireOpenControl().send(
         JSON.stringify({
           type: "session_close",
@@ -2943,6 +3043,7 @@ export async function connectBrowserVoiceSession(
       // Sync terminal invalidation — must not await native close (reconnect opens WS promptly).
       if (!gracefulDisconnect) sendClientHangup();
       gracefulDisconnect = true;
+      dropQueuedControlMessages();
       closeDeferredOldPeerConnections();
       negotiationGeneration += 1;
       activePcGeneration = 0;
@@ -3052,6 +3153,7 @@ export async function connectBrowserVoiceSession(
           }
         }
         gracefulDisconnect = true;
+        dropQueuedControlMessages();
         closeDeferredOldPeerConnections();
         negotiationGeneration += 1;
         activePcGeneration = 0;

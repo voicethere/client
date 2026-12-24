@@ -79,6 +79,12 @@ See [`examples/browser-test/README.md`](examples/browser-test/README.md).
 
 [`examples/latency-bench`](examples/latency-bench/README.md) runs counting-echo turns against your own deployed agent and writes per-turn end-to-end latency in the node-webrtc-rust benchmark format.
 
+## Sending right after connect
+
+A host can call `sendToAgent`, `sendChat`, `sendSpeak`, `sendBinary` and `identify` as soon as it has the session, for example in the widget's `onSession` hook. A voice session is ready with its audio, which can be before the `voice-control` data channel is open. Until the channel opens, messages wait and then go out in call order. At most 64 messages and 64 KiB wait; the call that exceeds this throws. If the session ends before the channel opens, the waiting messages are dropped.
+
+After a reconnect, the same applies to the new connection. While the connection is down, these calls throw. `sendSyncBinary` never waits: it throws until its own channel is open.
+
 ## Ending a session
 
 | Action                | API                                                                               | Server `end_reason`   |
@@ -374,7 +380,7 @@ widget.setVisitorConsent(false); // deletes the stored ID; later sessions send n
 - A host with its own `startSession` provider calls `widget.getVisitorId()` (`null` without consent) and sends it as `visitorId` to `startSession()`.
 - The server ignores the visitor ID when the start names a user (`endUser` or `endUserToken`). `session.identify()` during a session links the earlier anonymous sessions of that browser to the user.
 
-Programmatic host hooks (never in CDN config; each runs after the widget's own handling, and a throwing hook is logged and ignored): `onSession(session | null)` (live session after each connect and reconnect, `null` when gone), `onSessionEnd({ reason, error? })` (once per session), `onAgentAudioTrack(track)`, `onControlMessage(message)` (read-only tap), `onStatus({ text, loading, error })`, `audio: { deviceId?, silent? }` (preferred microphone, or a silent track with no microphone request) and `runtime` (an injectable `WebRtcRuntime` for tests). `isLinkAllowed(url: URL) => boolean` limits which agent links are clickable: a rejected link (or a throwing callback) is shown as plain text. `onDebugEvent(event)` receives every debug event (`level`, `source`, `name`, `detail?`, `raw?`, `ts`) of the widget's session pipeline. While a session is starting the button reads Cancel; clicking it cancels the start (a session that arrives late is closed and never passed to `onSession`), and Connect works again once the start has settled.
+Programmatic host hooks (never in CDN config; each runs after the widget's own handling, and a throwing hook is logged and ignored): `onSession(session | null)` (live session after each connect and reconnect, `null` when gone; the host can call `sendToAgent`, `sendChat` and `identify` right away, see [Sending right after connect](#sending-right-after-connect)), `onSessionEnd({ reason, error? })` (once per session), `onAgentAudioTrack(track)`, `onControlMessage(message)` (read-only tap), `onStatus({ text, loading, error })`, `audio: { deviceId?, silent? }` (preferred microphone, or a silent track with no microphone request) and `runtime` (an injectable `WebRtcRuntime` for tests). `isLinkAllowed(url: URL) => boolean` limits which agent links are clickable: a rejected link (or a throwing callback) is shown as plain text. `onDebugEvent(event)` receives every debug event (`level`, `source`, `name`, `detail?`, `raw?`, `ts`) of the widget's session pipeline. While a session is starting the button reads Cancel; clicking it cancels the start (a session that arrives late is closed and never passed to `onSession`), and Connect works again once the start has settled.
 
 Message times show under each bubble by default. Hide them or change them with `theme.chat.timestamps`: `{ show?: boolean; format?: "auto" | "12h" | "24h"; color?: string }` (`"auto"` follows the browser locale). Every bubble has `data-voicethere-role`, `data-voicethere-kind` (`reply`, `filler`, `link`, `speech`, `chat`, `greeting`) and, when the message has one, `data-voicethere-turn`, for tests and custom CSS.
 
