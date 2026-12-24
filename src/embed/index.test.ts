@@ -2610,3 +2610,283 @@ describe("createVoiceThereWidget host hooks", () => {
     });
   });
 });
+
+describe("createVoiceThereWidget visitor ID", () => {
+  const ID_FORMAT = /^v1_[0-9a-f]{32}$/;
+  const STORAGE_KEY = "vt:visitor:p";
+
+  const baseOptions = (extra: Record<string, unknown> = {}) => ({
+    projectId: "p",
+    apiBase: "https://api.example.com",
+    clientKey: "key",
+    mode: BrowserSessionModeType.Chat,
+    mount: mount as unknown as HTMLElement,
+    ...extra,
+  });
+
+  const connectOnce = async (callIndex: number) => {
+    findButtonByText(mount, "Connect")!.click();
+    await vi.waitFor(() =>
+      expect(connectBrowserSession).toHaveBeenCalledTimes(callIndex + 1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  const disconnect = () => {
+    findButtonByText(mount, "Disconnect")!.click();
+  };
+
+  // The ID the start request would send, read like a request attempt reads it.
+  const sentVisitorId = (callIndex: number): string | undefined => {
+    const options = startSession.mock.calls[callIndex]![0] as {
+      visitorId?: string;
+      resolveVisitorId?: () => string | null;
+    };
+    expect(options).not.toHaveProperty("visitorId");
+    return options.resolveVisitorId?.() ?? undefined;
+  };
+
+  it("without the option nothing is stored and the start request is exactly as before", async () => {
+    createVoiceThereWidget(baseOptions());
+    await connectOnce(0);
+
+    expect(startSession).toHaveBeenCalledTimes(1);
+    expect(startSession.mock.calls[0]![0]).toEqual({
+      apiBase: "https://api.example.com",
+      projectId: "p",
+      headers: { Authorization: "Bearer key" },
+      onStatus: expect.any(Function),
+      debug: expect.anything(),
+      signal: expect.any(AbortSignal),
+    });
+    expect(localStorageData.size).toBe(0);
+  });
+
+  it("without the option a stored ID is neither sent nor deleted, and getVisitorId is null", async () => {
+    const stored = `v1_${"e".repeat(32)}`;
+    localStorageData.set(STORAGE_KEY, stored);
+    const widget = createVoiceThereWidget(baseOptions());
+    await connectOnce(0);
+
+    expect(startSession.mock.calls[0]![0]).not.toHaveProperty("visitorId");
+    expect(startSession.mock.calls[0]![0]).not.toHaveProperty(
+      "resolveVisitorId",
+    );
+    expect(widget.getVisitorId()).toBeNull();
+    expect(localStorageData.get(STORAGE_KEY)).toBe(stored);
+  });
+
+  it("with consent the ID is created at the start, stored and sent; a second start reuses it", async () => {
+    createVoiceThereWidget(baseOptions({ visitorConsent: true }));
+    expect(localStorageData.has(STORAGE_KEY)).toBe(false);
+    await connectOnce(0);
+
+    const first = sentVisitorId(0);
+    expect(first).toMatch(ID_FORMAT);
+    expect(localStorageData.get(STORAGE_KEY)).toBe(first);
+
+    disconnect();
+    await connectOnce(1);
+    expect(sentVisitorId(1)).toBe(first);
+  });
+
+  it("a stored ID, a widget without the option, then consent gives the same ID", async () => {
+    const first = createVoiceThereWidget(baseOptions({ visitorConsent: true }));
+    const id = first.getVisitorId();
+    expect(id).toMatch(ID_FORMAT);
+    first.destroy();
+
+    const second = createVoiceThereWidget(baseOptions());
+    expect(second.getVisitorId()).toBeNull();
+    expect(localStorageData.get(STORAGE_KEY)).toBe(id);
+    second.setVisitorConsent(true);
+    expect(second.getVisitorId()).toBe(id);
+  });
+
+  it("refusing consent deletes the ID at once, later starts send none, and the running session is untouched", async () => {
+    const widget = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true }),
+    );
+    await connectOnce(0);
+    const session = await connectBrowserSession.mock.results[0]!.value;
+    expect(sentVisitorId(0)).toMatch(ID_FORMAT);
+    expect(localStorageData.has(STORAGE_KEY)).toBe(true);
+
+    widget.setVisitorConsent(false);
+
+    expect(localStorageData.has(STORAGE_KEY)).toBe(false);
+    expect(session.disconnect).not.toHaveBeenCalled();
+    disconnect();
+    await connectOnce(1);
+    expect(startSession.mock.calls[1]![0]).not.toHaveProperty(
+      "resolveVisitorId",
+    );
+    expect(localStorageData.has(STORAGE_KEY)).toBe(false);
+    expect(widget.getVisitorId()).toBeNull();
+  });
+
+  it("consent withdrawn before the start settles: the request attempt gets no ID", async () => {
+    const widget = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true }),
+    );
+    await connectOnce(0);
+    const options = startSession.mock.calls[0]![0] as {
+      resolveVisitorId: () => string | null;
+    };
+    expect(options.resolveVisitorId()).toMatch(ID_FORMAT);
+
+    widget.setVisitorConsent(false);
+
+    expect(options.resolveVisitorId()).toBeNull();
+    expect(localStorageData.has(STORAGE_KEY)).toBe(false);
+  });
+
+  it("two widgets of different projects keep separate IDs", async () => {
+    const a = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true, projectId: "p" }),
+    );
+    const b = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true, projectId: "q" }),
+    );
+    const idA = a.getVisitorId();
+    const idB = b.getVisitorId();
+    expect(idA).toMatch(ID_FORMAT);
+    expect(idB).toMatch(ID_FORMAT);
+    expect(idA).not.toBe(idB);
+    expect(localStorageData.get("vt:visitor:p")).toBe(idA);
+    expect(localStorageData.get("vt:visitor:q")).toBe(idB);
+    a.setVisitorConsent(false);
+    expect(localStorageData.has("vt:visitor:p")).toBe(false);
+    expect(localStorageData.get("vt:visitor:q")).toBe(idB);
+  });
+
+  it("a destroyed widget returns null from getVisitorId and creates nothing", () => {
+    const widget = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true }),
+    );
+    widget.destroy();
+    expect(widget.getVisitorId()).toBeNull();
+    expect(localStorageData.has(STORAGE_KEY)).toBe(false);
+  });
+
+  it("a tab re-reads storage before each start", async () => {
+    createVoiceThereWidget(baseOptions({ visitorConsent: true }));
+    await connectOnce(0);
+    const other = `v1_${"f".repeat(32)}`;
+    localStorageData.set(STORAGE_KEY, other);
+
+    disconnect();
+    await connectOnce(1);
+
+    expect(sentVisitorId(1)).toBe(other);
+  });
+
+  it("works when storage is blocked: in-memory ID, no error", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+      removeItem: () => {
+        throw new Error("blocked");
+      },
+    });
+    const widget = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true }),
+    );
+    await connectOnce(0);
+
+    const id = sentVisitorId(0);
+    expect(id).toMatch(ID_FORMAT);
+    expect(widget.getVisitorId()).toBe(id);
+  });
+
+  it("passes apiBase, projectId and the start headers to the session so identify works", async () => {
+    createVoiceThereWidget(baseOptions());
+    await connectOnce(0);
+
+    expect(connectBrowserSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiBase: "https://api.example.com",
+        projectId: "p",
+        apiHeaders: { Authorization: "Bearer key" },
+      }),
+    );
+  });
+
+  it("the internal callback gives a new ID after replace or logout, and nothing after consent was refused", async () => {
+    const widget = createVoiceThereWidget(
+      baseOptions({ visitorConsent: true }),
+    );
+    await connectOnce(0);
+    const first = widget.getVisitorId();
+    const opts = connectBrowserSession.mock.calls[0]![0] as {
+      onVisitorOutcome: (outcome: "replace" | "reset") => void;
+    };
+
+    opts.onVisitorOutcome("replace");
+    const second = widget.getVisitorId();
+    expect(second).toMatch(ID_FORMAT);
+    expect(second).not.toBe(first);
+
+    opts.onVisitorOutcome("reset");
+    const third = widget.getVisitorId();
+    expect(third).not.toBe(second);
+
+    widget.setVisitorConsent(false);
+    opts.onVisitorOutcome("replace");
+    expect(localStorageData.has(STORAGE_KEY)).toBe(false);
+    expect(widget.getVisitorId()).toBeNull();
+  });
+
+  it("the callback does nothing while consent was never reported", async () => {
+    const stored = `v1_${"9".repeat(32)}`;
+    localStorageData.set(STORAGE_KEY, stored);
+    createVoiceThereWidget(baseOptions());
+    await connectOnce(0);
+    const opts = connectBrowserSession.mock.calls[0]![0] as {
+      onVisitorOutcome: (outcome: "replace" | "reset") => void;
+    };
+
+    opts.onVisitorOutcome("replace");
+
+    expect(localStorageData.get(STORAGE_KEY)).toBe(stored);
+  });
+
+  it("a startSession provider never gets an ID from the widget; getVisitorId serves it", async () => {
+    const provider = vi.fn(async (_signal: AbortSignal) => ({
+      ok: true as const,
+      jobId: "j",
+      buildId: null,
+      credentials: {
+        session_id: "s",
+        mode: "chat" as const,
+        room_id: "r",
+        join_token: "j",
+        signaling_url: "ws://127.0.0.1:8080/ws",
+        ice_servers: [],
+        expires_at: "2099-01-01T00:00:00.000Z",
+      },
+    }));
+    const widget = createVoiceThereWidget(
+      baseOptions({
+        clientKey: undefined,
+        projectId: undefined,
+        apiBase: undefined,
+        startSession: provider,
+        visitorConsent: true,
+      }),
+    );
+    await connectOnce(0);
+
+    expect(startSession).not.toHaveBeenCalled();
+    expect(widget.getVisitorId()).toMatch(ID_FORMAT);
+    expect(connectBrowserSession.mock.calls[0]![0]).toMatchObject({
+      apiBase: undefined,
+      projectId: undefined,
+      apiHeaders: undefined,
+    });
+  });
+});

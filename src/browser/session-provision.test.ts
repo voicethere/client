@@ -674,3 +674,84 @@ describe("startSession end-user options", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("startSession visitor ID", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const postBody = (fetchMock: ReturnType<typeof vi.fn>) =>
+    JSON.parse(
+      (fetchMock.mock.calls[0] as [string, { body: string }])[1].body,
+    ) as Record<string, unknown>;
+
+  it("without visitorId the request body is exactly the one from before", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ status: 429, text: async () => "capacity" });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startSession({
+      apiBase: "https://sessions.example/v1",
+      projectId: PROJECT_ID,
+    });
+
+    expect(postBody(fetchMock)).toEqual({
+      project_id: PROJECT_ID,
+      async: true,
+      wait_for_capacity: true,
+    });
+  });
+
+  it("a retried request builds the body again: withdrawn consent is respected", async () => {
+    const visitorId = `v1_${"7".repeat(32)}`;
+    let consent = true;
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      if (bodies.length === 1) {
+        // Consent is withdrawn while the first attempt fails.
+        consent = false;
+        throw new TypeError("fetch failed");
+      }
+      return { status: 429, text: async () => "capacity" };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startSession({
+      apiBase: "https://sessions.example/v1",
+      projectId: PROJECT_ID,
+      resolveVisitorId: () => (consent ? visitorId : null),
+    });
+
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]!.visitor_id).toBe(visitorId);
+    expect(bodies[1]).not.toHaveProperty("visitor_id");
+  });
+
+  it("sends visitorId as visitor_id and never logs it", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ status: 429, text: async () => "capacity" });
+    vi.stubGlobal("fetch", fetchMock);
+    const visitorId = `v1_${"d".repeat(32)}`;
+    const logged: string[] = [];
+    const debug = {
+      debug: (...args: unknown[]) => logged.push(args.join(" ")),
+      info: (...args: unknown[]) => logged.push(args.join(" ")),
+      warn: (...args: unknown[]) => logged.push(args.join(" ")),
+      error: (...args: unknown[]) => logged.push(args.join(" ")),
+    };
+
+    await startSession({
+      apiBase: "https://sessions.example/v1",
+      projectId: PROJECT_ID,
+      visitorId,
+      debug: debug as never,
+    });
+
+    expect(postBody(fetchMock).visitor_id).toBe(visitorId);
+    expect(logged.length).toBeGreaterThan(0);
+    expect(logged.join("\n")).not.toContain(visitorId);
+  });
+});

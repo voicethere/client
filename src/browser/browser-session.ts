@@ -28,6 +28,8 @@ export type ConnectBrowserSessionOptions = {
   projectId?: BrowserVoiceSessionOptions["projectId"];
   apiHeaders?: BrowserVoiceSessionOptions["apiHeaders"];
   onIdentityConflict?: BrowserVoiceSessionOptions["onIdentityConflict"];
+  /** @internal Used by the embed widget. Not part of the public API. */
+  onVisitorOutcome?: BrowserVoiceSessionOptions["onVisitorOutcome"];
   onSessionError?: import("../session-errors.js").SessionErrorHandler;
   onControlMessage?: (payload: Record<string, unknown>) => void;
   onAgentState?: BrowserVoiceSessionOptions["onAgentState"];
@@ -110,6 +112,7 @@ export async function connectBrowserSession(
     projectId: options.projectId,
     apiHeaders: options.apiHeaders,
     onIdentityConflict: options.onIdentityConflict,
+    onVisitorOutcome: options.onVisitorOutcome,
     onSessionError: options.onSessionError,
     onControlMessage: options.onControlMessage,
     onAgentState: options.onAgentState,
