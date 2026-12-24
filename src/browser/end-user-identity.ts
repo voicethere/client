@@ -9,6 +9,14 @@ export type EndUserIdentifyResult = {
   result: "updated" | "unchanged";
 };
 
+/** What `identify` did with the anonymous visitor ID of the session. */
+export type VisitorOutcome = "kept" | "replace";
+
+/** Internal: the identify answer with the visitor field the session API may add. */
+export type EndUserIdentifyAnswer = EndUserIdentifyResult & {
+  visitor: VisitorOutcome;
+};
+
 /** Base class for every `identify` failure; `code` is the API error code. */
 export class EndUserIdentityError extends Error {
   readonly code: string;
@@ -77,7 +85,7 @@ export async function postEndUserIdentify(input: {
   joinToken: string;
   headers?: Record<string, string>;
   input: EndUserIdentifyInput;
-}): Promise<EndUserIdentifyResult> {
+}): Promise<EndUserIdentifyAnswer> {
   const apiBase = input.apiBase.replace(/\/$/, "");
   const res = await fetch(
     `${apiBase}/sessions/${encodeURIComponent(input.orchestratorSessionId)}/end-user`,
@@ -98,11 +106,14 @@ export async function postEndUserIdentify(input: {
     const body = (await res.json()) as {
       end_user: { id: string; verified: boolean };
       result: "updated" | "unchanged";
+      visitor?: string;
     };
     return {
       id: body.end_user.id,
       verified: body.end_user.verified,
       result: body.result,
+      // A missing or unknown value counts as kept.
+      visitor: body.visitor === "replace" ? "replace" : "kept",
     };
   }
   const text = await res.text().catch(() => "");

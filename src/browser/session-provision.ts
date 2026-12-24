@@ -84,6 +84,11 @@ export type StartSessionOptions = {
    * {@link endUserToken}; the session counts as unverified.
    */
   endUser?: { id: string };
+  /**
+   * Anonymous visitor ID (`v1_` and 32 lowercase hex characters) that groups
+   * the sessions of one browser. Only send it after the visitor consented.
+   */
+  visitorId?: string;
   async?: boolean;
   /**
    * When true (default), poll GET /v1/sessions/:id while waiting — each poll
@@ -248,6 +253,9 @@ export async function startSession(
       ? { end_user_token: options.endUserToken }
       : {}),
     ...(options.endUser !== undefined ? { end_user: options.endUser } : {}),
+    ...(options.visitorId !== undefined
+      ? { visitor_id: options.visitorId }
+      : {}),
     async: options.async ?? true,
     wait_for_capacity: options.waitForCapacity ?? true,
   };
@@ -258,7 +266,10 @@ export async function startSession(
       : new DOMException("startSession aborted", "AbortError");
   }
 
-  options.debug?.info("provision", "post_sessions", JSON.stringify(body));
+  // The visitor ID is never logged.
+  const loggedBody =
+    "visitor_id" in body ? { ...body, visitor_id: "[set]" } : body;
+  options.debug?.info("provision", "post_sessions", JSON.stringify(loggedBody));
 
   const res = await fetchSessionApi(
     `${apiBase}/sessions`,

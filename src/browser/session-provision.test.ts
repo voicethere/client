@@ -674,3 +674,58 @@ describe("startSession end-user options", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("startSession visitor ID", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const postBody = (fetchMock: ReturnType<typeof vi.fn>) =>
+    JSON.parse(
+      (fetchMock.mock.calls[0] as [string, { body: string }])[1].body,
+    ) as Record<string, unknown>;
+
+  it("without visitorId the request body is exactly the one from before", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ status: 429, text: async () => "capacity" });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startSession({
+      apiBase: "https://sessions.example/v1",
+      projectId: PROJECT_ID,
+    });
+
+    expect(postBody(fetchMock)).toEqual({
+      project_id: PROJECT_ID,
+      async: true,
+      wait_for_capacity: true,
+    });
+  });
+
+  it("sends visitorId as visitor_id and never logs it", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ status: 429, text: async () => "capacity" });
+    vi.stubGlobal("fetch", fetchMock);
+    const visitorId = `v1_${"d".repeat(32)}`;
+    const logged: string[] = [];
+    const debug = {
+      debug: (...args: unknown[]) => logged.push(args.join(" ")),
+      info: (...args: unknown[]) => logged.push(args.join(" ")),
+      warn: (...args: unknown[]) => logged.push(args.join(" ")),
+      error: (...args: unknown[]) => logged.push(args.join(" ")),
+    };
+
+    await startSession({
+      apiBase: "https://sessions.example/v1",
+      projectId: PROJECT_ID,
+      visitorId,
+      debug: debug as never,
+    });
+
+    expect(postBody(fetchMock).visitor_id).toBe(visitorId);
+    expect(logged.length).toBeGreaterThan(0);
+    expect(logged.join("\n")).not.toContain(visitorId);
+  });
+});

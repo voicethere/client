@@ -352,6 +352,25 @@ Opening the panel hides the launcher; use `widget.close()` or the header close c
 
 Set `display: "inline"` to embed the chat in your page instead: no launcher, the panel fills `mount` and is always open. A host that runs its own session endpoint can pass `startSession: (signal) => Promise<StartSessionResult>` instead of `clientKey` (programmatic only, never in CDN config).
 
+### Recognising returning visitors
+
+The widget can keep a random, anonymous ID in the visitor's browser (`localStorage`, key `vt:visitor:<projectId>`) and send it when a session starts, so the sessions of one browser are grouped together. It does nothing until your site reports consent:
+
+```typescript
+const widget = await createVoiceThereWidgetAsync({
+  clientKey,
+  visitorConsent: true,
+});
+// Later, when the visitor changes their choice:
+widget.setVisitorConsent(false); // deletes the stored ID; later sessions send none
+```
+
+- Your site must ask for this consent itself. Without the option (or the call) the widget does not read, send or delete anything. `false` deletes the stored ID.
+- The ID is created when a session starts, not on page load. Withdrawing consent does not change a running session.
+- If storage is blocked or full, the ID lives in memory for that page only.
+- Safari deletes script-written storage after 7 days without interaction on the site, so the ID can disappear there.
+- A host with its own `startSession` provider calls `widget.getVisitorId()` (`null` without consent) and sends it as `visitorId` to `startSession()`.
+
 Programmatic host hooks (never in CDN config; each runs after the widget's own handling, and a throwing hook is logged and ignored): `onSession(session | null)` (live session after each connect and reconnect, `null` when gone), `onSessionEnd({ reason, error? })` (once per session), `onAgentAudioTrack(track)`, `onControlMessage(message)` (read-only tap), `onStatus({ text, loading, error })`, `audio: { deviceId?, silent? }` (preferred microphone, or a silent track with no microphone request) and `runtime` (an injectable `WebRtcRuntime` for tests). `isLinkAllowed(url: URL) => boolean` limits which agent links are clickable: a rejected link (or a throwing callback) is shown as plain text. `onDebugEvent(event)` receives every debug event (`level`, `source`, `name`, `detail?`, `raw?`, `ts`) of the widget's session pipeline. While a session is starting the button reads Cancel; clicking it cancels the start (a session that arrives late is closed and never passed to `onSession`), and Connect works again once the start has settled.
 
 Message times show under each bubble by default. Hide them or change them with `theme.chat.timestamps`: `{ show?: boolean; format?: "auto" | "12h" | "24h"; color?: string }` (`"auto"` follows the browser locale). Every bubble has `data-voicethere-role`, `data-voicethere-kind` (`reply`, `filler`, `link`, `speech`, `chat`, `greeting`) and, when the message has one, `data-voicethere-turn`, for tests and custom CSS.

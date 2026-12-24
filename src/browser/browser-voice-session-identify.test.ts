@@ -226,6 +226,79 @@ describe("identify and logout", () => {
     });
   });
 
+  it("reports replace to the internal callback and keeps the public result unchanged", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(200, {
+          end_user: { id: "u-1", verified: true },
+          result: "updated",
+          visitor: "replace",
+        }),
+      ),
+    );
+    const onVisitorOutcome = vi.fn();
+    const { session } = await connectWithControl({ onVisitorOutcome });
+
+    const result = await session.identify({ endUserToken: "tok" });
+
+    expect(result).toEqual({ id: "u-1", verified: true, result: "updated" });
+    expect(onVisitorOutcome).toHaveBeenCalledExactlyOnceWith("replace");
+  });
+
+  it.each([
+    ["kept", { visitor: "kept" }],
+    ["missing", {}],
+    ["unknown", { visitor: "something-else" }],
+  ])("does not call the callback when visitor is %s", async (_name, extra) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(200, {
+          end_user: { id: "u-1", verified: true },
+          result: "unchanged",
+          ...extra,
+        }),
+      ),
+    );
+    const onVisitorOutcome = vi.fn();
+    const { session } = await connectWithControl({ onVisitorOutcome });
+
+    await session.identify({ endUserToken: "tok" });
+
+    expect(onVisitorOutcome).not.toHaveBeenCalled();
+  });
+
+  it("a throwing callback does not fail identify", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(200, {
+          end_user: { id: "u-1", verified: true },
+          result: "updated",
+          visitor: "replace",
+        }),
+      ),
+    );
+    const { session } = await connectWithControl({
+      onVisitorOutcome: () => {
+        throw new Error("boom");
+      },
+    });
+    await expect(
+      session.identify({ endUserToken: "tok" }),
+    ).resolves.toMatchObject({ id: "u-1" });
+  });
+
+  it("logout reports a reset to the internal callback", async () => {
+    const onVisitorOutcome = vi.fn();
+    const { session } = await connectWithControl({ onVisitorOutcome });
+
+    await session.logout();
+
+    expect(onVisitorOutcome).toHaveBeenCalledExactlyOnceWith("reset");
+  });
+
   it("409 end_user_conflict throws EndUserConflictError, calls the callback and sends no nudge", async () => {
     vi.stubGlobal(
       "fetch",

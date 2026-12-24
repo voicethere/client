@@ -273,6 +273,12 @@ export type BrowserVoiceSessionOptions = {
   apiHeaders?: Record<string, string>;
   /** Called when `identify` finds the session already bound to another end user. */
   onIdentityConflict?: (error: EndUserConflictError) => void;
+  /**
+   * @internal Used by the embed widget to manage its anonymous visitor ID.
+   * Called with `replace` when `identify` reports that the ID belongs to
+   * someone else, and with `reset` after `logout`. Not part of the public API.
+   */
+  onVisitorOutcome?: (outcome: "replace" | "reset") => void;
   /** Unified handler for session_error DC events and local WebRTC failures. */
   onSessionError?: SessionErrorHandler;
   /** Fired for JSON messages on voice-control (e.g. speech_event). */
@@ -2870,7 +2876,7 @@ export async function connectBrowserVoiceSession(
           "identify needs apiBase and projectId in the connect options",
         );
       }
-      const result = await postEndUserIdentify({
+      const { visitor, ...result } = await postEndUserIdentify({
         apiBase: options.apiBase,
         orchestratorSessionId,
         projectId: options.projectId,
@@ -2887,6 +2893,13 @@ export async function connectBrowserVoiceSession(
         }
         throw error;
       });
+      if (visitor === "replace") {
+        try {
+          options.onVisitorOutcome?.("replace");
+        } catch {
+          /* callback errors never change the outcome */
+        }
+      }
       try {
         requireOpenControl().send(
           JSON.stringify({ type: "session_identity_refresh" }),
@@ -2901,6 +2914,11 @@ export async function connectBrowserVoiceSession(
       return result;
     },
     logout: async () => {
+      try {
+        options.onVisitorOutcome?.("reset");
+      } catch {
+        /* callback errors never change the outcome */
+      }
       try {
         session.sendCloseSignal("end_user_logout");
       } catch {

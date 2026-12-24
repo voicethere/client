@@ -46,6 +46,7 @@ import {
 } from "./presets.js";
 import type { DebugEvent } from "../browser/debug-console.js";
 import { createSpokenChatCaption } from "../spoken-text-reveal.js";
+import { createVisitorIdStore } from "./visitor-id.js";
 
 export type {
   VoiceThereWidgetConfigV1,
@@ -143,6 +144,14 @@ export type VoiceThereWidgetOptions = {
   display?: WidgetDisplay;
   projectId?: string;
   apiBase?: string;
+  /**
+   * Whether the visitor agreed to be recognised on later visits. Your site
+   * must ask for this consent. `true`: the widget keeps an anonymous ID in
+   * this browser and sends it when a session starts. `false`: the stored ID
+   * is deleted and none is sent. Absent: the widget does not read, send or
+   * delete anything. Change it later with `setVisitorConsent`.
+   */
+  visitorConsent?: boolean;
   mode?: BrowserSessionMode;
   theme?: VoiceThereWidgetTheme;
   mount?: HTMLElement;
@@ -199,12 +208,24 @@ export type VoiceThereWidget = {
   close: () => void;
   destroy: () => void;
   updateConfig: (partial: Partial<VoiceThereWidgetConfigV1>) => void;
+  /**
+   * Report whether the visitor consented to the anonymous visitor ID.
+   * `false` deletes the stored ID at once; a running session is not changed.
+   */
+  setVisitorConsent: (consent: boolean) => void;
+  /**
+   * The anonymous visitor ID for hosts that start sessions with their own
+   * `startSession` provider and send it themselves. `null` without consent.
+   * Creates the ID when consent is given and none is stored.
+   */
+  getVisitorId: () => string | null;
 };
 
 type ResolvedVoiceThereWidgetOptions = {
   projectId: string;
   apiBase: string;
   clientKey?: string;
+  visitorConsent?: boolean;
   startSession?: (signal: AbortSignal) => Promise<StartSessionResult>;
   display: WidgetDisplay;
   mode: BrowserSessionMode;
@@ -279,6 +300,7 @@ function mergeWidgetOptions(
     projectId: projectId ?? "",
     apiBase: apiBase ?? "",
     clientKey: inline.clientKey,
+    visitorConsent: inline.visitorConsent,
     startSession: inline.startSession,
     display: inline.display ?? remote?.display ?? "launcher",
     mode,
@@ -1267,6 +1289,11 @@ function buildVoiceThereWidget(
   // True from the click that starts a session until its start flow has settled.
   let starting = false;
 
+  const visitors = createVisitorIdStore(
+    runtime.projectId,
+    runtime.visitorConsent,
+  );
+
   const startFlow = async (): Promise<void> => {
     lastRecoveryState = undefined;
     setStatusDisplay("Connecting…", true);
@@ -1288,9 +1315,12 @@ function buildVoiceThereWidget(
       }
     } else {
       try {
+        // Read just before the request: another tab may have changed it.
+        const visitorId = visitors.current();
         started = await startSession({
           apiBase: runtime.apiBase,
           projectId: runtime.projectId,
+          ...(visitorId ? { visitorId } : {}),
           headers: { Authorization: `Bearer ${runtime.clientKey}` },
           onStatus: (s) => {
             if (s.status === "waiting") {
@@ -1369,6 +1399,13 @@ function buildVoiceThereWidget(
       audioElement: inboundAudio,
       onDebugEvent: debug,
       runtime: runtime.runtime,
+      // Needed for session.identify().
+      apiBase: runtime.apiBase || undefined,
+      projectId: runtime.projectId || undefined,
+      apiHeaders: runtime.clientKey
+        ? { Authorization: `Bearer ${runtime.clientKey}` }
+        : undefined,
+      onVisitorOutcome: () => visitors.reset(),
       audioInputDeviceId: runtime.audio?.deviceId,
       silentMic: runtime.audio?.silent === true ? true : undefined,
       onSessionError: (event: SessionErrorEvent) => {
@@ -1587,5 +1624,9 @@ function buildVoiceThereWidget(
       root.remove();
     },
     updateConfig,
+    setVisitorConsent: (consent: boolean) => {
+      visitors.setConsent(consent);
+    },
+    getVisitorId: () => visitors.current(),
   };
 }
