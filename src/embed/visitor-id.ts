@@ -38,6 +38,8 @@ export type VisitorIdStore = {
    * consent it reads storage again, and creates the ID when none is stored.
    */
   current: () => string | null;
+  /** Whether consent is currently `true`. */
+  hasConsent: () => boolean;
   /** Forget the ID so the next start gets a new one. Does nothing without consent. */
   reset: () => void;
 };
@@ -102,5 +104,5 @@ export function createVisitorIdStore(
   };
 
   setConsent(initialConsent);
-  return { setConsent, current, reset };
+  return { setConsent, current, reset, hasConsent: () => consent === true };
 }

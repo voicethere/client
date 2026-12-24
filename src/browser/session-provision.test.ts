@@ -703,6 +703,32 @@ describe("startSession visitor ID", () => {
     });
   });
 
+  it("a retried request builds the body again: withdrawn consent is respected", async () => {
+    const visitorId = `v1_${"7".repeat(32)}`;
+    let consent = true;
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      if (bodies.length === 1) {
+        // Consent is withdrawn while the first attempt fails.
+        consent = false;
+        throw new TypeError("fetch failed");
+      }
+      return { status: 429, text: async () => "capacity" };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startSession({
+      apiBase: "https://sessions.example/v1",
+      projectId: PROJECT_ID,
+      resolveVisitorId: () => (consent ? visitorId : null),
+    });
+
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]!.visitor_id).toBe(visitorId);
+    expect(bodies[1]).not.toHaveProperty("visitor_id");
+  });
+
   it("sends visitorId as visitor_id and never logs it", async () => {
     const fetchMock = vi
       .fn()

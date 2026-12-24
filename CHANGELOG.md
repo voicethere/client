@@ -9,7 +9,7 @@
 
 ### Fixed
 
-- The embed widget now passes `apiBase`, `projectId` and the start headers to the connected session, so `session.identify()` works on widget sessions.
+- The embed widget now passes `apiBase`, `projectId` and the start headers to the connected session, so `session.identify()` works on widget sessions started with a `clientKey`.
 
 ## [0.27.0] - 2026-12-09
 

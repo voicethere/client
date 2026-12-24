@@ -108,7 +108,7 @@ async function sleepAbortable(
  */
 export async function fetchSessionApi(
   input: RequestInfo | URL,
-  init?: RequestInit,
+  init?: RequestInit | (() => RequestInit),
   options?: FetchSessionApiOptions,
 ): Promise<Response> {
   const runtime = resolveRuntime(options?.runtime);
@@ -120,9 +120,11 @@ export async function fetchSessionApi(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     throwIfAborted(options?.signal);
     try {
+      // A function is resolved before every attempt, so a retry sends current data.
+      const attemptInit = typeof init === "function" ? init() : init;
       const response = await runtime.fetch(input, {
-        ...init,
-        signal: options?.signal ?? init?.signal,
+        ...attemptInit,
+        signal: options?.signal ?? attemptInit?.signal,
       });
       if (
         response.ok ||

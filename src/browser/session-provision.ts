@@ -89,6 +89,12 @@ export type StartSessionOptions = {
    * the sessions of one browser. Only send it after the visitor consented.
    */
   visitorId?: string;
+  /**
+   * @internal Used by the embed widget. Called before every attempt of the
+   * request (also automatic retries) and replaces `visitorId`; `null` leaves
+   * the ID out. Not part of the public API.
+   */
+  resolveVisitorId?: () => string | null;
   async?: boolean;
   /**
    * When true (default), poll GET /v1/sessions/:id while waiting — each poll
@@ -243,7 +249,7 @@ export async function startSession(
     ...options.headers,
   };
 
-  const body = {
+  const buildBody = () => ({
     project_id: options.projectId,
     build_id: options.buildId,
     ...(options.customerContext !== undefined
@@ -253,11 +259,17 @@ export async function startSession(
       ? { end_user_token: options.endUserToken }
       : {}),
     ...(options.endUser !== undefined ? { end_user: options.endUser } : {}),
-    ...(options.visitorId !== undefined
-      ? { visitor_id: options.visitorId }
-      : {}),
+    ...visitorField(),
     async: options.async ?? true,
     wait_for_capacity: options.waitForCapacity ?? true,
+  });
+  const visitorField = (): { visitor_id?: string } => {
+    const visitorId = options.resolveVisitorId
+      ? options.resolveVisitorId()
+      : options.visitorId;
+    return visitorId !== undefined && visitorId !== null
+      ? { visitor_id: visitorId }
+      : {};
   };
 
   if (options.signal?.aborted) {
@@ -266,18 +278,30 @@ export async function startSession(
       : new DOMException("startSession aborted", "AbortError");
   }
 
-  // The visitor ID is never logged.
-  const loggedBody =
-    "visitor_id" in body ? { ...body, visitor_id: "[set]" } : body;
-  options.debug?.info("provision", "post_sessions", JSON.stringify(loggedBody));
-
+  // The body is built again for every attempt, so an automatic retry never
+  // sends a visitor ID the visitor has withdrawn consent for.
+  let logged = false;
   const res = await fetchSessionApi(
     `${apiBase}/sessions`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: options.signal,
+    () => {
+      const body = buildBody();
+      if (!logged) {
+        logged = true;
+        // The visitor ID is never logged.
+        const loggedBody =
+          "visitor_id" in body ? { ...body, visitor_id: "[set]" } : body;
+        options.debug?.info(
+          "provision",
+          "post_sessions",
+          JSON.stringify(loggedBody),
+        );
+      }
+      return {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: options.signal,
+      };
     },
     { debug: options.debug, label: "POST /sessions", signal: options.signal },
   );

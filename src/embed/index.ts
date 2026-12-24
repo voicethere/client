@@ -1315,12 +1315,14 @@ function buildVoiceThereWidget(
       }
     } else {
       try {
-        // Read just before the request: another tab may have changed it.
-        const visitorId = visitors.current();
+        // Read before every attempt, also automatic retries: the visitor may
+        // withdraw consent while the start is retried or waits.
         started = await startSession({
           apiBase: runtime.apiBase,
           projectId: runtime.projectId,
-          ...(visitorId ? { visitorId } : {}),
+          ...(visitors.hasConsent()
+            ? { resolveVisitorId: () => visitors.current() }
+            : {}),
           headers: { Authorization: `Bearer ${runtime.clientKey}` },
           onStatus: (s) => {
             if (s.status === "waiting") {
@@ -1627,6 +1629,6 @@ function buildVoiceThereWidget(
     setVisitorConsent: (consent: boolean) => {
       visitors.setConsent(consent);
     },
-    getVisitorId: () => visitors.current(),
+    getVisitorId: () => (destroyed ? null : visitors.current()),
   };
 }

@@ -120,6 +120,38 @@ describe("connectBrowserSession", () => {
     expect(session.mode).toBe("chat");
   });
 
+  it("forwards the identify options", async () => {
+    connectBrowserVoiceSession.mockResolvedValue({ disconnect: vi.fn() });
+    const onVisitorOutcome = vi.fn();
+    const onIdentityConflict = vi.fn();
+    await connectBrowserSession({
+      mode: "chat",
+      credentials: {
+        session_id: "s",
+        mode: "chat",
+        join_token: "j",
+        signaling_url: "ws://127.0.0.1:8080/ws",
+        room_id: "r",
+        ice_servers: [],
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      },
+      apiBase: "https://sessions.example/v1",
+      projectId: "proj-1",
+      apiHeaders: { Authorization: "Bearer k" },
+      onIdentityConflict,
+      onVisitorOutcome,
+    });
+    expect(connectBrowserVoiceSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        apiBase: "https://sessions.example/v1",
+        projectId: "proj-1",
+        apiHeaders: { Authorization: "Bearer k" },
+        onIdentityConflict,
+        onVisitorOutcome,
+      }),
+    );
+  });
+
   it("forwards runtime, silentMic and audioInputDeviceId for voice sessions only", async () => {
     connectBrowserVoiceSession.mockResolvedValue({
       disconnect: vi.fn(),
