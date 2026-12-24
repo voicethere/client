@@ -1878,8 +1878,7 @@ describe("createVoiceThereWidget host hooks", () => {
   describe("typed chat while the control channel is not open", () => {
     const typeText = (text: string) => {
       const input = createdElements.find((el) => el.tagName === "INPUT") as
-        | (MockElement & { value: string })
-        | undefined;
+        (MockElement & { value: string }) | undefined;
       input!.value = text;
       input!.onkeydown?.({ key: "Enter" });
       return input!;

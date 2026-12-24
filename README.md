@@ -81,9 +81,11 @@ See [`examples/browser-test/README.md`](examples/browser-test/README.md).
 
 ## Sending right after connect
 
-A host can call `sendToAgent`, `sendChat`, `sendSpeak`, `sendBinary` and `identify` as soon as it has the session, for example in the widget's `onSession` hook. A voice session is ready with its audio, which can be before the `voice-control` data channel is open. Until the channel opens, messages wait and then go out in call order. At most 64 messages and 64 KiB wait; the call that exceeds this throws. If the session ends before the channel opens, the waiting messages are dropped.
+A host can call `sendToAgent`, `sendChat`, `sendSpeak`, `sendBinary` and `identify` as soon as it has the session, for example in the widget's `onSession` hook. A voice session is ready with its audio, which can be before the `voice-control` data channel is open. Until the channel opens, messages wait and then go out in call order. At most 64 messages and 64 KiB wait; a send that exceeds this throws. If the session ends before the channel opens, the waiting messages are dropped.
 
-After a reconnect, the same applies to the new connection. While the connection is down, these calls throw. `sendSyncBinary` never waits: it throws until its own channel is open.
+After a reconnect, the same applies to the new connection. Once a channel has been open, sends throw while the connection is down; messages that never went out move to the new connection. `onSession` runs again after a reconnect, so send one-time messages only on the first call.
+
+`identify` does not throw when only its message to the agent cannot be sent; the user is still attached. If the channel never opens, messages wait until the session ends: check `getConnectionStatus().controlChannelOpen`. `sendSyncBinary` never waits: it throws until its own channel is open.
 
 ## Ending a session
 
