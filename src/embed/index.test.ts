@@ -15,6 +15,12 @@ vi.mock("../browser/browser-session.js", async (importOriginal) => {
   };
 });
 
+import {
+  FakeChannel,
+  fakeRuntime,
+  offerPeer,
+  resetFakes,
+} from "../../test/helpers/fake-webrtc.js";
 import { BrowserSessionModeType } from "../browser/browser-session.js";
 import {
   createVoiceThereWidget,
@@ -1810,6 +1816,113 @@ describe("createVoiceThereWidget host hooks", () => {
     findButtonByText(mount, "Disconnect")!.click();
     expect(onSession).toHaveBeenCalledTimes(3);
     expect(onSession).toHaveBeenLastCalledWith(null);
+  });
+
+  it("messages sent in onSession wait for the control channel of a real voice session", async () => {
+    resetFakes();
+    const actual = await vi.importActual<
+      typeof import("../browser/browser-session.js")
+    >("../browser/browser-session.js");
+    connectBrowserSession.mockImplementationOnce(actual.connectBrowserSession);
+    startSession.mockResolvedValueOnce({
+      ok: true,
+      credentials: {
+        session_id: "s",
+        mode: "voice",
+        room_id: "r",
+        join_token: "j",
+        signaling_url: "ws://127.0.0.1:8080/ws",
+        ice_servers: [],
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    const identified: Promise<unknown>[] = [];
+    vi.stubGlobal("fetch", async () => ({
+      status: 200,
+      json: async () => ({
+        end_user: { id: "u", verified: true },
+        result: "updated",
+      }),
+      text: async () => "{}",
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { widget } = await connect({
+      mode: BrowserSessionModeType.Voice,
+      runtime: fakeRuntime(),
+      onSession: (
+        session: import("../browser/browser-session.js").BrowserSession | null,
+      ) => {
+        if (!session) return;
+        session.sendToAgent({ type: "register" });
+        session.sendChat("hello");
+        identified.push(session.identify({ endUserToken: "tok" }));
+      },
+    });
+    const peer = await offerPeer();
+    const control = peer.addChannel(new FakeChannel("voice-control"));
+    peer.audioReady();
+    await vi.waitFor(() => expect(identified).toHaveLength(1));
+    await identified[0];
+    expect(control.sent).toEqual([]);
+    control.open();
+    expect(control.json()).toEqual([
+      { type: "register" },
+      { type: "chat", text: "hello" },
+      { type: "session_identity_refresh" },
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+    widget.destroy();
+  });
+
+  describe("typed chat while the control channel is not open", () => {
+    const typeText = (text: string) => {
+      const input = createdElements.find((el) => el.tagName === "INPUT") as
+        (MockElement & { value: string }) | undefined;
+      input!.value = text;
+      input!.onkeydown?.({ key: "Enter" });
+      return input!;
+    };
+    const chats = () => {
+      const all: MockElement[] = [];
+      const walk = (el: MockElement) => {
+        if (el.attrs["data-voicethere-kind"] === "chat") all.push(el);
+        el.children.forEach(walk);
+      };
+      walk(mount);
+      return all;
+    };
+
+    it("shows the message once and keeps it when the channel opens", async () => {
+      const { session, opts } = await connect();
+      session.getConnectionStatus = () => ({ controlChannelOpen: false });
+      expect(typeText("hello").value).toBe("");
+      expect(session.sendChat).toHaveBeenCalledTimes(1);
+      const [bubble] = chats();
+      bubble!.remove = vi.fn();
+      expect(chats()).toHaveLength(1);
+      opts.onConnectionStatus!({ controlChannelOpen: true });
+      const input = createdElements.find(
+        (el) => el.tagName === "INPUT",
+      ) as MockElement & { value: string };
+      findButtonByText(mount, "Disconnect")!.click();
+      expect(chats()).toHaveLength(1);
+      expect(bubble!.remove).not.toHaveBeenCalled();
+      expect(input.value).toBe("");
+    });
+
+    it("puts the text back into the input when the session ends first", async () => {
+      const { session } = await connect();
+      session.getConnectionStatus = () => ({ controlChannelOpen: false });
+      typeText("one");
+      const input = typeText("two");
+      const removed = chats().map((el) => (el.remove = vi.fn()));
+      expect(removed).toHaveLength(2);
+      input.value = "draft";
+      findButtonByText(mount, "Disconnect")!.click();
+      for (const remove of removed) expect(remove).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("one two draft");
+    });
   });
 
   it("onSessionEnd fires once with reason closed on disconnect and not again on destroy", async () => {

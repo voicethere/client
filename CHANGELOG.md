@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-25
+
+### Fixed
+
+- Calling `sendToAgent` or `sendChat` right in the widget's `onSession` hook, or right after `waitForConnected()`, could throw "voice-control data channel is not open" in voice sessions, and `identify()` could succeed without telling the agent at once. Voice sessions are ready with their audio, sometimes before the control channel is open. Messages sent in that window, including `sendSpeak` and `sendBinary`, now wait and go out in call order when the channel opens, also after a reconnect. At most 64 messages and 64 KiB wait; more throws. If the session ends first they are dropped, and the widget puts typed text back into its input. A channel that was open and closed still throws.
+
 ## [0.28.0] - 2026-12-25
 
 ### Added
