@@ -284,6 +284,274 @@ describe("messages before the control channel opens", () => {
     });
   });
 
+  describe("a control channel that does not open", () => {
+    async function ready(extra: Partial<ConnectBrowserSessionOptions> = {}) {
+      vi.useFakeTimers();
+      const onSessionError = vi.fn();
+      const started = await voiceReady({ onSessionError, ...extra });
+      return { ...started, onSessionError };
+    }
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    it("reports one recoverable error after 10 s and drops what waits", async () => {
+      const warnings: string[] = [];
+      const log = () => {};
+      const { session, onSessionError } = await ready({
+        onDebugEvent: {
+          debug: log,
+          info: log,
+          error: log,
+          warn: (_source: string, name: string) => warnings.push(name),
+        },
+      } as unknown as Partial<ConnectBrowserSessionOptions>);
+      const unsent: string[] = [];
+      session.sendChat("one", { onUnsent: () => unsent.push("one") });
+      session.sendChat("two", { onUnsent: () => unsent.push("two") });
+      await wait(9_900);
+      expect(onSessionError).not.toHaveBeenCalled();
+      expect(unsent).toEqual([]);
+      onSessionError.mockImplementation(() => {
+        expect(unsent).toEqual(["two", "one"]);
+        expect(() => session.sendChat("x")).toThrow(NOT_OPEN);
+      });
+      await wait(100);
+      expect(onSessionError).toHaveBeenCalledTimes(1);
+      expect(onSessionError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: "CONTROL_CHANNEL_NOT_OPEN",
+          message: "Messages cannot be sent right now. Audio still works.",
+          session_id: "session-1",
+          recoverable: true,
+        }),
+      );
+      expect(onSessionError.mock.results[0]!.type).toBe("return");
+      expect(warnings).toEqual([
+        "control_channel_not_open",
+        "queued_messages_dropped",
+      ]);
+      await wait(60_000);
+      expect(onSessionError).toHaveBeenCalledTimes(1);
+      expect(session.getConnectionStatus().ready).toBe(true);
+    });
+
+    it("opens at 9 s: no error, messages go out in order", async () => {
+      const { session, control, onSessionError } = await ready();
+      const onUnsent = vi.fn();
+      session.sendChat("one", { onUnsent });
+      session.sendChat("two", { onUnsent });
+      await wait(9_000);
+      control.open();
+      await wait(30_000);
+      expect(control.json().map((m) => m.text)).toEqual(["one", "two"]);
+      expect(onSessionError).not.toHaveBeenCalled();
+      expect(onUnsent).not.toHaveBeenCalled();
+    });
+
+    it("opens at 15 s: the hello and new messages go out, dropped ones do not", async () => {
+      const { session, control, onSessionError } = await ready({
+        customerContext: { a: 1 },
+      });
+      session.sendChat("dropped");
+      await wait(15_000);
+      control.open();
+      session.sendChat("new");
+      expect(control.json()).toEqual([
+        { type: "session_hello", customer_context: { a: 1 } },
+        { type: "chat", text: "new" },
+      ]);
+      await wait(30_000);
+      expect(onSessionError).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens at 15 s: a send from the status callback goes out after the hello", async () => {
+      let session: Awaited<ReturnType<typeof start>>["session"] | undefined;
+      let sent = false;
+      const started = await ready({
+        customerContext: { a: 1 },
+        onConnectionStatus: (status) => {
+          if (!status.controlChannelOpen || sent) return;
+          sent = true;
+          session?.sendToAgent({ type: "from_status" });
+        },
+      });
+      session = started.session;
+      await wait(15_000);
+      started.control.open();
+      expect(started.control.json().map((m) => m.type)).toEqual([
+        "session_hello",
+        "from_status",
+      ]);
+    });
+
+    it("opens at 15 s: a status callback that ends the session leaves no send waiting", async () => {
+      let session: Awaited<ReturnType<typeof start>>["session"] | undefined;
+      const started = await ready({
+        onConnectionStatus: (status) => {
+          if (status.controlChannelOpen) session?.disconnect();
+        },
+      });
+      session = started.session;
+      await wait(15_000);
+      started.control.open();
+      const onUnsent = vi.fn();
+      expect(() => started.session.sendChat("late", { onUnsent })).toThrow(
+        NOT_OPEN,
+      );
+      expect(onUnsent).not.toHaveBeenCalled();
+    });
+
+    it.each([1_000, 15_000])(
+      "opens at %i ms: a status callback that throws does not stop the hello and the messages",
+      async (openAtMs) => {
+        let thrown = false;
+        const { session, control, onSessionError } = await ready({
+          customerContext: { a: 1 },
+          onConnectionStatus: (status) => {
+            if (!status.controlChannelOpen || thrown) return;
+            thrown = true;
+            throw new Error("host");
+          },
+        });
+        const early = openAtMs < 10_000;
+        if (early) session.sendChat("early");
+        await wait(openAtMs);
+        expect(() => control.open()).toThrow("host");
+        session.sendChat("later");
+        await wait(30_000);
+        expect(control.json()).toEqual([
+          { type: "session_hello", customer_context: { a: 1 } },
+          ...(early ? [{ type: "chat", text: "early" }] : []),
+          { type: "chat", text: "later" },
+        ]);
+        expect(onSessionError).toHaveBeenCalledTimes(early ? 0 : 1);
+      },
+    );
+
+    it("onUnsent that ends the session: no error", async () => {
+      const { session, onSessionError } = await ready();
+      const onUnsent = vi.fn(() => session.disconnect());
+      session.sendChat("one", { onUnsent });
+      await wait(15_000);
+      expect(onUnsent).toHaveBeenCalledTimes(1);
+      expect(onSessionError).not.toHaveBeenCalled();
+    });
+
+    it("an onUnsent that throws does not stop the others", async () => {
+      const { session, onSessionError } = await ready();
+      const onUnsent = vi.fn();
+      session.sendChat("one", { onUnsent });
+      session.sendChat("two", {
+        onUnsent: () => {
+          throw new Error("boom");
+        },
+      });
+      await wait(15_000);
+      expect(onUnsent).toHaveBeenCalledTimes(1);
+      expect(onSessionError).toHaveBeenCalledTimes(1);
+    });
+
+    it("a reconnect at 5 s starts the time anew", async () => {
+      const { session, peer, onSessionError } = await ready({
+        maxIceRecoveryAttempts: 0,
+      } as Partial<ConnectBrowserSessionOptions>);
+      const codes = () => onSessionError.mock.calls.map(([e]) => e.code);
+      await wait(5_000);
+      peer.setState("failed");
+      session.sendChat("waits");
+      const sockets = FakeWebSocket.instances.length;
+      while (FakeWebSocket.instances.length === sockets) await wait(100);
+      const second = await offerPeer();
+      const control = second.addChannel(new FakeChannel("voice-control"));
+      second.audioReady();
+      await wait(9_900);
+      expect(codes()).toEqual(["WEBRTC_CONNECTION_FAILED"]);
+      await wait(100);
+      expect(codes()).toEqual([
+        "WEBRTC_CONNECTION_FAILED",
+        "CONTROL_CHANNEL_NOT_OPEN",
+      ]);
+      control.open();
+      expect(control.sent).toEqual([]);
+    });
+
+    it("does not report while the connection is interrupted", async () => {
+      const { peer, onSessionError } = await ready({
+        rejoinAfterDisconnectedMs: 60_000,
+        reconnectBudgetMs: 60_000,
+      } as Partial<ConnectBrowserSessionOptions>);
+      await wait(9_000);
+      peer.setState("disconnected");
+      await wait(1_500);
+      expect(onSessionError).not.toHaveBeenCalled();
+      peer.setState("connected");
+      await wait(9_900);
+      expect(onSessionError).not.toHaveBeenCalled();
+      await wait(100);
+      expect(onSessionError).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["disconnect", "disconnectAsync"] as const)(
+      "%s at 5 s: no error",
+      async (end) => {
+        const { session, onSessionError } = await ready();
+        await wait(5_000);
+        await session[end]();
+        await wait(30_000);
+        expect(onSessionError).not.toHaveBeenCalled();
+      },
+    );
+
+    it("a terminal error at 5 s is the only error", async () => {
+      const { peer, onSessionError } = await ready({
+        reconnectPolicy: "new-session",
+      });
+      await wait(5_000);
+      peer.setState("failed");
+      await wait(30_000);
+      expect(onSessionError.mock.calls.map(([e]) => e.code)).toEqual([
+        "WEBRTC_CONNECTION_FAILED",
+      ]);
+    });
+  });
+
+  it("a waiting message that fails to send is reported, the others go out once", async () => {
+    const { session, control, queueEvents } = await voiceReady();
+    const unsent: string[] = [];
+    for (const text of ["one", "two", "three"]) {
+      session.sendChat(text, { onUnsent: () => unsent.push(text) });
+    }
+    const send = control.send.bind(control);
+    control.send = (data) => {
+      if (String(data).includes("two")) throw new Error("send failed");
+      send(data);
+    };
+    control.open();
+    expect(control.json().map((m) => m.text)).toEqual(["one", "three"]);
+    expect(unsent).toEqual(["two"]);
+    expect(queueEvents()).toEqual([
+      "queued_messages_sent count=2",
+      "queued_messages_dropped count=1",
+    ]);
+  });
+
+  it.each([BrowserSessionModeType.Chat, BrowserSessionModeType.VoiceAndData])(
+    "mode %s reports no channel error, neither before nor after it is ready",
+    async (mode) => {
+      vi.useFakeTimers();
+      const onSessionError = vi.fn();
+      await start(mode, { onSessionError });
+      const peer = await offerPeer();
+      const control = peer.addChannel(new FakeChannel("voice-control"));
+      const sync = peer.addChannel(new FakeChannel("voicethere-sync"));
+      peer.audioReady();
+      await vi.advanceTimersByTimeAsync(12_000);
+      sync.open();
+      control.open();
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(onSessionError).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([BrowserSessionModeType.Chat, BrowserSessionModeType.VoiceAndData])(
     "mode %s is ready only with its channels: a send right after connect goes out directly",
     async (mode) => {

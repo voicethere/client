@@ -17,6 +17,7 @@ vi.mock("../browser/browser-session.js", async (importOriginal) => {
 
 import {
   FakeChannel,
+  FakeWebSocket,
   fakeRuntime,
   offerPeer,
   resetFakes,
@@ -1911,17 +1912,138 @@ describe("createVoiceThereWidget host hooks", () => {
       expect(input.value).toBe("");
     });
 
-    it("puts the text back into the input when the session ends first", async () => {
-      const { session } = await connect();
-      session.getConnectionStatus = () => ({ controlChannelOpen: false });
-      typeText("one");
-      const input = typeText("two");
-      const removed = chats().map((el) => (el.remove = vi.fn()));
-      expect(removed).toHaveLength(2);
-      input.value = "draft";
-      findButtonByText(mount, "Disconnect")!.click();
-      for (const remove of removed) expect(remove).toHaveBeenCalledTimes(1);
-      expect(input.value).toBe("one two draft");
+    describe("of a real voice session", () => {
+      const NOTICE = "Messages cannot be sent right now. Audio still works.";
+      const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+      const statusLine = () =>
+        createdElements.find((el) =>
+          el.classList.contains(WIDGET_CSS_CLASSES.status),
+        )!.children[1]!.textContent;
+
+      /** Connected with audio; the control channel is still connecting. */
+      const connectVoice = async () => {
+        vi.useFakeTimers();
+        resetFakes();
+        const actual = await vi.importActual<
+          typeof import("../browser/browser-session.js")
+        >("../browser/browser-session.js");
+        connectBrowserSession.mockImplementationOnce(
+          actual.connectBrowserSession,
+        );
+        const onSessionEnd = vi.fn();
+        const onStatus = vi.fn();
+        const widget = createVoiceThereWidget({
+          projectId: "p",
+          apiBase: "https://api.example.com",
+          clientKey: "key",
+          mode: BrowserSessionModeType.Voice,
+          mount: mount as unknown as HTMLElement,
+          runtime: fakeRuntime(),
+          onSessionEnd,
+          onStatus,
+        });
+        findButtonByText(mount, "Connect")!.click();
+        await wait(10);
+        const peer = await offerPeer();
+        const control = peer.addChannel(new FakeChannel("voice-control"));
+        peer.audioReady();
+        await wait(0);
+        expect(findButtonByText(mount, "Disconnect")).toBeDefined();
+        expect(statusLine()).toBe("Connected");
+        return { widget, peer, control, onSessionEnd, onStatus };
+      };
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const spyRemoved = () => chats().map((el) => (el.remove = vi.fn()));
+
+      it("puts the text back into the input when the session ends first", async () => {
+        await connectVoice();
+        typeText("one");
+        const input = typeText("two");
+        const removed = spyRemoved();
+        expect(removed).toHaveLength(2);
+        input.value = "draft";
+        findButtonByText(mount, "Disconnect")!.click();
+        for (const remove of removed) expect(remove).toHaveBeenCalledTimes(1);
+        expect(input.value).toBe("one two draft");
+      });
+
+      it("after 10 s shows the error, restores the text and keeps the session", async () => {
+        const { widget, peer, control, onSessionEnd, onStatus } =
+          await connectVoice();
+        typeText("one");
+        const input = typeText("two");
+        const removed = spyRemoved();
+        input.value = "draft";
+        await wait(9_900);
+        expect(statusLine()).toBe("Connected");
+        expect(input.value).toBe("draft");
+        await wait(100);
+        expect(statusLine()).toBe(NOTICE);
+        expect(onStatus).toHaveBeenLastCalledWith({
+          text: NOTICE,
+          loading: false,
+          error: true,
+        });
+        expect(input.value).toBe("one two draft");
+        for (const remove of removed) expect(remove).toHaveBeenCalledTimes(1);
+        expect(onSessionEnd).not.toHaveBeenCalled();
+        expect(findButtonByText(mount, "Disconnect")).toBeDefined();
+
+        // Another status update does not hide the message.
+        peer.audioReady();
+        expect(statusLine()).toBe(NOTICE);
+
+        control.open();
+        expect(statusLine()).toBe("Connected");
+        expect(control.sent).toEqual([]);
+        expect(input.value).toBe("one two draft");
+        typeText("new");
+        expect(control.json()).toEqual([{ type: "chat", text: "new" }]);
+        widget.destroy();
+      });
+
+      it("a reconnect clears the message", async () => {
+        const { widget, peer } = await connectVoice();
+        await wait(10_000);
+        expect(statusLine()).toBe(NOTICE);
+        const sockets = FakeWebSocket.instances.length;
+        peer.setState("failed");
+        while (FakeWebSocket.instances.length === sockets) await wait(100);
+        const second = await offerPeer();
+        second.addChannel(new FakeChannel("voice-control"));
+        second.audioReady();
+        expect(statusLine()).toBe("Reconnected.");
+        await wait(3_000);
+        expect(statusLine()).toBe("Connected");
+        await wait(7_000);
+        expect(statusLine()).toBe(NOTICE);
+        widget.destroy();
+      });
+
+      it("puts only the text back that failed to send when the channel opened", async () => {
+        const { widget, control } = await connectVoice();
+        typeText("one");
+        typeText("two");
+        const input = typeText("three");
+        const removed = spyRemoved();
+        const send = control.send.bind(control);
+        control.send = (data) => {
+          if (String(data).includes("two")) throw new Error("send failed");
+          send(data);
+        };
+        control.open();
+        expect(control.json().map((m) => m.text)).toEqual(["one", "three"]);
+        expect(input.value).toBe("two");
+        expect(removed.map((remove) => remove.mock.calls.length)).toEqual([
+          0, 1, 0,
+        ]);
+        widget.destroy();
+        expect(input.value).toBe("two");
+      });
     });
   });
 
@@ -2427,7 +2549,7 @@ describe("createVoiceThereWidget host hooks", () => {
       mode: BrowserSessionModeType.Voice,
       disconnect: vi.fn(),
       waitForConnected: vi.fn(async () => undefined),
-      getConnectionStatus: () => ({}),
+      getConnectionStatus: () => ({ controlChannelOpen: true }),
       getAudioInputState: () => "live" as const,
       setMicMuted: vi.fn((muted: boolean) => {
         calls.push(`mute:${muted}`);

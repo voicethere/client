@@ -420,14 +420,19 @@ export type BrowserVoiceSession = {
   sendCloseSignal: (reason?: string) => void;
   /** Text for the agent to speak, on voice-control. Waits like {@link sendToAgent}. */
   sendSpeak: (text: string) => void;
-  /** Chat text on voice-control. Waits like {@link sendToAgent}. */
-  sendChat: (text: string) => void;
+  /**
+   * Chat text on voice-control. Waits like {@link sendToAgent}. `onUnsent` runs once if the
+   * message had to wait and was then dropped or could not be sent. If several messages are
+   * affected, the last one is reported first.
+   */
+  sendChat: (text: string, options?: { onUnsent?: () => void }) => void;
   /**
    * JSON on voice-control (same as sendChat for `{ type: 'chat' }`).
    *
    * Can be called right after `onSession` or `waitForConnected()`. Until the control channel of
    * a connection has opened, messages wait (at most 64 messages and 64 KiB; more throws) and
-   * go out in call order. They are dropped if the session ends first. Throws once an
+   * go out in call order. They are dropped if the session ends first, or if the channel of a
+   * ready voice session has not opened after 10 s (`CONTROL_CHANNEL_NOT_OPEN`). Throws once an
    * opened channel is closed, for example during an outage.
    */
   sendToAgent: (payload: Record<string, unknown>) => void;
@@ -493,6 +498,14 @@ function defaultPeerId(): string {
  */
 const CONTROL_QUEUE_MAX_MESSAGES = 64;
 const CONTROL_QUEUE_MAX_BYTES = 64 * 1024;
+
+/** How long a ready voice session waits for its control channel before it reports an error. */
+const CONTROL_CHANNEL_OPEN_TIMEOUT_MS = 10_000;
+
+type QueuedControlMessage = {
+  data: string | ArrayBuffer;
+  onUnsent?: () => void;
+};
 
 function toArrayBuffer(data: ArrayBuffer | Uint8Array): ArrayBuffer {
   if (data instanceof ArrayBuffer) return data;
@@ -591,8 +604,10 @@ export async function connectBrowserVoiceSession(
   let syncChannel: RTCDataChannel | null = null;
   /** The control channel of the current connection has not opened yet: host messages wait. */
   let awaitingControlOpen = true;
-  let queuedControlMessages: (string | ArrayBuffer)[] = [];
+  let queuedControlMessages: QueuedControlMessage[] = [];
   let queuedControlBytes = 0;
+  /** Runs while the session is ready and its control channel has not opened yet. */
+  let controlOpenTimer: ReturnType<typeof setTimeout> | undefined;
   let micStream: MediaStream | null = null;
   let micMuted = false;
   let micRtpSender: RTCRtpSender | null = null;
@@ -911,6 +926,7 @@ export async function connectBrowserVoiceSession(
     resolveConnected?.();
     // Success path must drop waiter handles immediately (not only timeout/reject).
     clearConnectedWait();
+    armControlOpenTimer();
   };
 
   const updateConnectionSnapshot = (
@@ -926,15 +942,70 @@ export async function connectBrowserVoiceSession(
     emitSessionError(options.onSessionError, event);
   };
 
-  /** The control channel will not open any more: sends throw again, waiting messages are lost. */
+  const clearControlOpenTimer = (): void => {
+    if (controlOpenTimer) clearTimeout(controlOpenTimer);
+    controlOpenTimer = undefined;
+  };
+
+  /** Last message first, so that a caller who puts each text in front of a draft keeps the order. */
+  const reportUnsentMessages = (messages: QueuedControlMessage[]): void => {
+    if (messages.length === 0) return;
+    debug?.warn("dc", "queued_messages_dropped", `count=${messages.length}`);
+    for (const { onUnsent } of [...messages].reverse()) {
+      try {
+        onUnsent?.();
+      } catch (err) {
+        debug?.warn("dc", "on_unsent_threw", String(err));
+      }
+    }
+  };
+
+  /** Waiting for the control channel is over: sends throw until it is open, waiting messages are lost. */
   const dropQueuedControlMessages = (): void => {
+    clearControlOpenTimer();
     awaitingControlOpen = false;
-    const count = queuedControlMessages.length;
+    const dropped = queuedControlMessages;
     queuedControlMessages = [];
     queuedControlBytes = 0;
-    if (count > 0) {
-      debug?.warn("dc", "queued_messages_dropped", `count=${count}`);
+    reportUnsentMessages(dropped);
+  };
+
+  /** Called whenever the session is ready. Only voice sessions are ready without the channel. */
+  const armControlOpenTimer = (): void => {
+    if (
+      controlOpenTimer ||
+      !awaitingControlOpen ||
+      connectionSnapshot.controlChannelOpen ||
+      gracefulDisconnect
+    ) {
+      return;
     }
+    controlOpenTimer = setTimeout(() => {
+      controlOpenTimer = undefined;
+      // The transport is down: the timer starts anew when the session is ready again.
+      if (
+        outageStartMs !== null ||
+        !isWebRtcConnectionReady(connectionSnapshot, readinessProfile)
+      ) {
+        return;
+      }
+      debug?.warn(
+        "dc",
+        "control_channel_not_open",
+        `waited_ms=${CONTROL_CHANNEL_OPEN_TIMEOUT_MS}`,
+      );
+      dropQueuedControlMessages();
+      // An onUnsent callback can have ended the session.
+      if (gracefulDisconnect) return;
+      notifySessionError(
+        createLocalSessionError({
+          code: "CONTROL_CHANNEL_NOT_OPEN",
+          message: "Messages cannot be sent right now. Audio still works.",
+          sessionId: orchestratorSessionId,
+          recoverable: true,
+        }),
+      );
+    }, CONTROL_CHANNEL_OPEN_TIMEOUT_MS);
   };
 
   const markTerminalRemoteSessionError = (event: SessionErrorEvent): void => {
@@ -1780,6 +1851,7 @@ export async function connectBrowserVoiceSession(
     stopMicPump?.();
     stopMicPump = null;
     clearIceDisconnectedTimer();
+    clearControlOpenTimer();
     if (outageStartMs !== null) outageRestoreEligible = true;
     controlChannel = null;
     syncChannel = null;
@@ -1847,6 +1919,8 @@ export async function connectBrowserVoiceSession(
       openField: "controlChannelOpen" | "syncChannelOpen";
       getAssigned: () => RTCDataChannel | null;
       assign: (next: RTCDataChannel | null) => void;
+      /** Runs before the open channel is published in the connection status. */
+      beforeOpen?: () => void;
       onOpen?: (channel: RTCDataChannel) => void;
     },
     isPcCurrent: () => boolean,
@@ -1860,9 +1934,14 @@ export async function connectBrowserVoiceSession(
       if (opened || !isChannelCurrent()) return;
       opened = true;
       debug?.info("dc", "open", binding.label);
-      updateConnectionSnapshot({ [binding.openField]: true });
-      // A status callback can have ended the session.
-      if (isChannelCurrent()) binding.onOpen?.(channel);
+      binding.beforeOpen?.();
+      try {
+        updateConnectionSnapshot({ [binding.openField]: true });
+      } finally {
+        // Also when a status callback throws: the hello and waiting messages must go out.
+        // A status callback can have ended the session.
+        if (isChannelCurrent()) binding.onOpen?.(channel);
+      }
     };
     channel.onopen = handleOpen;
 
@@ -1885,16 +1964,17 @@ export async function connectBrowserVoiceSession(
 
   /** Sends what the host sent before the channel opened, in call order, then opens the way. */
   const flushQueuedControlMessages = (channel: RTCDataChannel): void => {
+    clearControlOpenTimer();
     let sent = 0;
-    let failed = 0;
+    const failed: QueuedControlMessage[] = [];
     for (;;) {
       const message = queuedControlMessages.shift();
       if (message === undefined) break;
       try {
-        channel.send(message as string);
+        channel.send(message.data as string);
         sent += 1;
       } catch {
-        failed += 1;
+        failed.push(message);
       }
     }
     queuedControlBytes = 0;
@@ -1902,9 +1982,7 @@ export async function connectBrowserVoiceSession(
     if (sent > 0) {
       debug?.info("dc", "queued_messages_sent", `count=${sent}`);
     }
-    if (failed > 0) {
-      debug?.warn("dc", "queued_messages_dropped", `count=${failed}`);
-    }
+    reportUnsentMessages(failed);
   };
 
   const wireControl = (channel: RTCDataChannel, isPcCurrent: () => boolean) => {
@@ -1917,6 +1995,10 @@ export async function connectBrowserVoiceSession(
         getAssigned: () => controlChannel,
         assign: (next) => {
           controlChannel = next;
+        },
+        beforeOpen: () => {
+          // Sends from a status callback wait for the hello, also after CONTROL_CHANNEL_NOT_OPEN.
+          awaitingControlOpen = true;
         },
         onOpen: (openChannel) => {
           try {
@@ -2302,6 +2384,7 @@ export async function connectBrowserVoiceSession(
     stopDeadPairsProbe();
     reconnectJoinedWs = null;
     clearIceDisconnectedTimer();
+    clearControlOpenTimer();
     beginOutage(reason, Date.now(), false);
     if (autoReconnectAttempts >= maxAutoReconnectAttemptsLimit()) {
       emitAutoReconnectExhausted(reason);
@@ -2701,7 +2784,10 @@ export async function connectBrowserVoiceSession(
    * Every host message on voice-control. Voice sessions are ready with their audio, which can
    * be before the channel opens; until then messages wait here in call order.
    */
-  const sendControl = (data: string | ArrayBuffer): void => {
+  const sendControl = (
+    data: string | ArrayBuffer,
+    onUnsent?: () => void,
+  ): void => {
     if (!awaitingControlOpen || gracefulDisconnect) {
       requireOpenControl().send(data as string);
       return;
@@ -2725,7 +2811,10 @@ export async function connectBrowserVoiceSession(
       );
     }
     // Binary data is copied: the caller may reuse its buffer.
-    queuedControlMessages.push(typeof data === "string" ? data : data.slice(0));
+    queuedControlMessages.push({
+      data: typeof data === "string" ? data : data.slice(0),
+      onUnsent,
+    });
     queuedControlBytes += bytes;
   };
 
@@ -2946,8 +3035,11 @@ export async function connectBrowserVoiceSession(
       sendControl(JSON.stringify({ type: "speak", text }));
       debug?.info("dc", "speak", text);
     },
-    sendChat: (text: string) => {
-      sendControl(JSON.stringify({ type: "chat", text }));
+    sendChat: (text: string, sendOptions?: { onUnsent?: () => void }) => {
+      sendControl(
+        JSON.stringify({ type: "chat", text }),
+        sendOptions?.onUnsent,
+      );
       debug?.info("dc", "chat", text);
     },
     sendToAgent: (payload: Record<string, unknown>) => {
