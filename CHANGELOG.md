@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `CONTROL_CHANNEL_NOT_OPEN` session error (`recoverable: true`). A voice session that is ready but whose control channel has not opened after 10 s now reports it once. Waiting messages are dropped and sends throw until the channel opens; audio keeps working. Before, messages could wait until the session ended, with no sign of it.
+- `sendChat(text, { onUnsent })`: the callback runs if the message had to wait for the control channel and was then dropped or could not be sent.
+
+### Fixed
+
+- The embed widget shows "Messages cannot be sent right now. Audio still works." in its status line when the control channel does not open, and puts the waiting text back into its input.
+- Text typed into the embed widget before the control channel opened was lost if sending it failed once the channel was open. It now goes back into the input.
+
 ## [0.28.1] - 2026-12-25
 
 ### Fixed

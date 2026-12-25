@@ -1147,20 +1147,17 @@ function buildVoiceThereWidget(
   let session: Awaited<ReturnType<typeof connectBrowserSession>> | null = null;
   // Set when the current session has been reported to onSessionEnd.
   let sessionEndReported = true;
-  // Typed messages the session still holds back because its control channel is not open yet.
-  let waitingChats: { bubble: HTMLDivElement | null; text: string }[] = [];
-  /** The session ended before they went out: back to the input, as after a failed send. */
-  const restoreWaitingChats = () => {
-    if (waitingChats.length === 0) return;
-    for (const { bubble } of waitingChats) bubble?.remove();
-    input.value = [...waitingChats.map((chat) => chat.text), input.value]
-      .filter(Boolean)
-      .join(" ");
-    waitingChats = [];
+  // Status text while the control channel of the current connection does not open.
+  let channelNotice: string | null = null;
+  const showConnectionStatus = (status: WebRtcConnectionStatus) => {
+    if (channelNotice !== null) {
+      setStatusDisplay(channelNotice, false, true);
+    } else {
+      setStatusDisplay(formatWebRtcStatus(status));
+    }
   };
   const reportSessionEnd = (info: VoiceThereWidgetSessionEnd) => {
     if (sessionEndReported) return;
-    restoreWaitingChats();
     sessionEndReported = true;
     callHost(runtime.onSession, null);
     callHost(runtime.onSessionEnd, info);
@@ -1310,6 +1307,7 @@ function buildVoiceThereWidget(
 
   const startFlow = async (): Promise<void> => {
     lastRecoveryState = undefined;
+    channelNotice = null;
     setStatusDisplay("Connecting…", true);
     const startAbort = new AbortController();
     startAbortController = startAbort;
@@ -1425,7 +1423,9 @@ function buildVoiceThereWidget(
       audioInputDeviceId: runtime.audio?.deviceId,
       silentMic: runtime.audio?.silent === true ? true : undefined,
       onSessionError: (event: SessionErrorEvent) => {
-        if (event.recoverable !== true) {
+        const channelNotOpen = event.code === "CONTROL_CHANNEL_NOT_OPEN";
+        if (channelNotOpen) channelNotice = event.message;
+        if (event.recoverable !== true || channelNotOpen) {
           setStatusDisplay(event.message, false, true);
         }
         // Only an explicit `recoverable: false` is terminal.
@@ -1454,7 +1454,13 @@ function buildVoiceThereWidget(
         });
       },
       onConnectionStatus: (connectionStatus) => {
-        if (connectionStatus.controlChannelOpen) waitingChats = [];
+        // The channel opened, or a new connection replaces the one without it.
+        if (
+          connectionStatus.controlChannelOpen ||
+          connectionStatus.peerConnectionState === "new"
+        ) {
+          channelNotice = null;
+        }
         const recovery = connectionStatus.recovery;
         const previousState = lastRecoveryState;
         lastRecoveryState = recovery?.state;
@@ -1480,9 +1486,7 @@ function buildVoiceThereWidget(
             restoredNoticeUntilMs = Date.now() + 3000;
             setTimeout(() => {
               if (session && lastRecoveryState === "restored") {
-                setStatusDisplay(
-                  formatWebRtcStatus(session.getConnectionStatus()),
-                );
+                showConnectionStatus(session.getConnectionStatus());
               }
             }, 3000);
           }
@@ -1491,7 +1495,7 @@ function buildVoiceThereWidget(
             return;
           }
         }
-        setStatusDisplay(formatWebRtcStatus(connectionStatus));
+        showConnectionStatus(connectionStatus);
       },
       onReconnected: () => {
         if (session) callHost(runtime.onSession, session);
@@ -1535,7 +1539,7 @@ function buildVoiceThereWidget(
       return;
     }
     if (session !== connecting) return;
-    setStatusDisplay(formatWebRtcStatus(session.getConnectionStatus()));
+    showConnectionStatus(session.getConnectionStatus());
     refreshMicNotice();
     callHost(runtime.onSession, session);
     connectBtn.textContent = "Disconnect";
@@ -1588,9 +1592,19 @@ function buildVoiceThereWidget(
     const text = input.value.trim();
     if (!text) return;
     const waits = !session.getConnectionStatus().controlChannelOpen;
-    session.sendChat(text);
-    const bubble = addBubble("outgoing", "chat", text);
-    if (waits) waitingChats.push({ bubble, text });
+    let bubble: HTMLDivElement | null = null;
+    if (waits) {
+      session.sendChat(text, {
+        // Back to the input, as after a failed send.
+        onUnsent: () => {
+          bubble?.remove();
+          input.value = [text, input.value].filter(Boolean).join(" ");
+        },
+      });
+    } else {
+      session.sendChat(text);
+    }
+    bubble = addBubble("outgoing", "chat", text);
     input.value = "";
   });
 
