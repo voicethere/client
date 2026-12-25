@@ -236,6 +236,14 @@ export type BrowserVoiceSessionOptions = {
    * @see https://github.com/akirilyuk/node-webrtc-rust/blob/main/docs/signaling-peer-ids.md
    */
   peerId?: string;
+  /**
+   * Secret sent on every signaling join so another participant cannot take this peer id.
+   * Servers may bind the id to the key of its first join and refuse later joins with a
+   * different key. Default: random per session, kept for every same-session reconnect.
+   * Set it only when you rejoin the same `peerId` from a new session object, and keep it
+   * secret. 16 to 256 characters from `A-Za-z0-9_-`; anything else throws a `TypeError`.
+   */
+  peerKey?: string;
   requestMic?: boolean;
   /**
    * Ask the server for stereo Opus in the SDP answer (`stereo=1;sprop-stereo=1`, RFC 7587)
@@ -492,6 +500,15 @@ function defaultPeerId(): string {
   return `client-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const PEER_KEY_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
+
+/** 32 random bytes as 64 lowercase hex characters. */
+function defaultPeerKey(): string {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * Limits for messages sent before the voice-control channel has opened. 64 KiB is also the
  * WebRTC default for the largest single data-channel message (RFC 8841).
@@ -585,6 +602,12 @@ export async function connectBrowserVoiceSession(
   const debug = options.onDebugEvent;
   const runtime = options.runtime ?? getDefaultBrowserRuntime();
   const peerId = options.peerId ?? defaultPeerId();
+  const peerKey = options.peerKey ?? defaultPeerKey();
+  if (!PEER_KEY_PATTERN.test(peerKey)) {
+    throw new TypeError(
+      "peerKey must be 16 to 256 characters from A-Z, a-z, 0-9, _ and -",
+    );
+  }
   const roomId = options.credentials.room_id;
   const orchestratorSessionId = options.credentials.session_id;
   // identify sends this: the server checks the digest of the start token, not a reconnect token.
@@ -2663,7 +2686,7 @@ export async function connectBrowserVoiceSession(
           return;
         }
         // sendSignal uses global ws — only send when this socket is current.
-        sendSignal({ type: "join", room: roomId, peerId });
+        sendSignal({ type: "join", room: roomId, peerId, peerKey });
         debug?.info("signaling", "join_sent", `room=${roomId} peer=${peerId}`);
         debug?.info("signaling", isReconnect ? "rejoined" : "joined", roomId);
         updateConnectionSnapshot({ signalingJoined: true });
