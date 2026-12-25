@@ -1935,9 +1935,13 @@ export async function connectBrowserVoiceSession(
       opened = true;
       debug?.info("dc", "open", binding.label);
       binding.beforeOpen?.();
-      updateConnectionSnapshot({ [binding.openField]: true });
-      // A status callback can have ended the session.
-      if (isChannelCurrent()) binding.onOpen?.(channel);
+      try {
+        updateConnectionSnapshot({ [binding.openField]: true });
+      } finally {
+        // Also when a status callback throws: the hello and waiting messages must go out.
+        // A status callback can have ended the session.
+        if (isChannelCurrent()) binding.onOpen?.(channel);
+      }
     };
     channel.onopen = handleOpen;
 

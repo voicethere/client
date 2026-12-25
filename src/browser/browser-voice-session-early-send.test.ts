@@ -400,6 +400,33 @@ describe("messages before the control channel opens", () => {
       expect(onUnsent).not.toHaveBeenCalled();
     });
 
+    it.each([1_000, 15_000])(
+      "opens at %i ms: a status callback that throws does not stop the hello and the messages",
+      async (openAtMs) => {
+        let thrown = false;
+        const { session, control, onSessionError } = await ready({
+          customerContext: { a: 1 },
+          onConnectionStatus: (status) => {
+            if (!status.controlChannelOpen || thrown) return;
+            thrown = true;
+            throw new Error("host");
+          },
+        });
+        const early = openAtMs < 10_000;
+        if (early) session.sendChat("early");
+        await wait(openAtMs);
+        expect(() => control.open()).toThrow("host");
+        session.sendChat("later");
+        await wait(30_000);
+        expect(control.json()).toEqual([
+          { type: "session_hello", customer_context: { a: 1 } },
+          ...(early ? [{ type: "chat", text: "early" }] : []),
+          { type: "chat", text: "later" },
+        ]);
+        expect(onSessionError).toHaveBeenCalledTimes(early ? 0 : 1);
+      },
+    );
+
     it("onUnsent that ends the session: no error", async () => {
       const { session, onSessionError } = await ready();
       const onUnsent = vi.fn(() => session.disconnect());
