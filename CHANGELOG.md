@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Voice sessions send a random `peerKey` with every signaling join, so a server can stop another participant from taking over your peer id. Same-session reconnects send the same key. The new `peerKey` option sets it yourself, for rejoining the same `peerId` from a new session object. It must be 16 to 256 characters from `A-Za-z0-9_-`, otherwise connecting throws a `TypeError`. The key is never logged.
+
 ## [0.29.0] - 2026-12-25
 
 ### Added

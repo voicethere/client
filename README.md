@@ -143,6 +143,8 @@ When connecting to a **VoiceThere runner** or any server using `@node-webrtc-rus
 
 Same `peerId` must be reused for `reconnectPolicy: "same-session"`.
 
+Every join also carries a random `peerKey`. A server may bind a peer id to the key of its first join and refuse later joins with a different key, so other participants cannot take your id. Same-session reconnects keep the key; to rejoin the same `peerId` from a new session object, pass the same `peerKey` too (16 to 256 characters from `A-Za-z0-9_-`, kept secret).
+
 Library reference: [`node-webrtc-rust/docs/signaling-peer-ids.md`](https://github.com/akirilyuk/node-webrtc-rust/blob/main/docs/signaling-peer-ids.md).
 
 In `@voicethere/agent`, call `disconnectClient(sessionId, { reason })` to kick a peer from agent code (e.g. stale multiplayer state).
