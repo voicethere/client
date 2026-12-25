@@ -995,6 +995,8 @@ export async function connectBrowserVoiceSession(
         `waited_ms=${CONTROL_CHANNEL_OPEN_TIMEOUT_MS}`,
       );
       dropQueuedControlMessages();
+      // An onUnsent callback can have ended the session.
+      if (gracefulDisconnect) return;
       notifySessionError(
         createLocalSessionError({
           code: "CONTROL_CHANNEL_NOT_OPEN",
@@ -1917,6 +1919,8 @@ export async function connectBrowserVoiceSession(
       openField: "controlChannelOpen" | "syncChannelOpen";
       getAssigned: () => RTCDataChannel | null;
       assign: (next: RTCDataChannel | null) => void;
+      /** Runs before the open channel is published in the connection status. */
+      beforeOpen?: () => void;
       onOpen?: (channel: RTCDataChannel) => void;
     },
     isPcCurrent: () => boolean,
@@ -1930,6 +1934,7 @@ export async function connectBrowserVoiceSession(
       if (opened || !isChannelCurrent()) return;
       opened = true;
       debug?.info("dc", "open", binding.label);
+      binding.beforeOpen?.();
       updateConnectionSnapshot({ [binding.openField]: true });
       // A status callback can have ended the session.
       if (isChannelCurrent()) binding.onOpen?.(channel);
@@ -1986,6 +1991,10 @@ export async function connectBrowserVoiceSession(
         getAssigned: () => controlChannel,
         assign: (next) => {
           controlChannel = next;
+        },
+        beforeOpen: () => {
+          // Sends from a status callback wait for the hello, also after CONTROL_CHANNEL_NOT_OPEN.
+          awaitingControlOpen = true;
         },
         onOpen: (openChannel) => {
           try {

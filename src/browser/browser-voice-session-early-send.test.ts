@@ -363,6 +363,66 @@ describe("messages before the control channel opens", () => {
       expect(onSessionError).toHaveBeenCalledTimes(1);
     });
 
+    it("opens at 15 s: a send from the status callback goes out after the hello", async () => {
+      let session: Awaited<ReturnType<typeof start>>["session"] | undefined;
+      let sent = false;
+      const started = await ready({
+        customerContext: { a: 1 },
+        onConnectionStatus: (status) => {
+          if (!status.controlChannelOpen || sent) return;
+          sent = true;
+          session?.sendToAgent({ type: "from_status" });
+        },
+      });
+      session = started.session;
+      await wait(15_000);
+      started.control.open();
+      expect(started.control.json().map((m) => m.type)).toEqual([
+        "session_hello",
+        "from_status",
+      ]);
+    });
+
+    it("opens at 15 s: a status callback that ends the session leaves no send waiting", async () => {
+      let session: Awaited<ReturnType<typeof start>>["session"] | undefined;
+      const started = await ready({
+        onConnectionStatus: (status) => {
+          if (status.controlChannelOpen) session?.disconnect();
+        },
+      });
+      session = started.session;
+      await wait(15_000);
+      started.control.open();
+      const onUnsent = vi.fn();
+      expect(() => started.session.sendChat("late", { onUnsent })).toThrow(
+        NOT_OPEN,
+      );
+      expect(onUnsent).not.toHaveBeenCalled();
+    });
+
+    it("onUnsent that ends the session: no error", async () => {
+      const { session, onSessionError } = await ready();
+      const onUnsent = vi.fn(() => session.disconnect());
+      session.sendChat("one", { onUnsent });
+      await wait(15_000);
+      expect(onUnsent).toHaveBeenCalledTimes(1);
+      expect(onSessionError).not.toHaveBeenCalled();
+    });
+
+    it("an onUnsent that throws does not stop the others", async () => {
+      const { session, onSessionError } = await ready();
+      const onUnsent = vi.fn();
+      session.sendChat("one", { onUnsent });
+      session.sendChat("two", {
+        onUnsent: () => {
+          throw new Error("boom");
+        },
+      });
+      await wait(15_000);
+      expect(onUnsent).toHaveBeenCalledTimes(1);
+      expect(onSessionError).toHaveBeenCalledTimes(1);
+    });
+
     it("a reconnect at 5 s starts the time anew", async () => {
       const { session, peer, onSessionError } = await ready({
         maxIceRecoveryAttempts: 0,
