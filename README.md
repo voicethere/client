@@ -98,7 +98,7 @@ A voice agent should not start talking before the caller's audio output works, o
 
 If you pass an `audioElement` and the browser blocks playback, `client_ready` waits until `onAudioPlayback` reports `playing`, for example after `unlockAudioPlayback()`. If `session_hello` is sent (you set `customerContext`), it goes out first. The client sends nothing when the runner does not announce this, so older runners see no new messages. `CLIENT_CAPABILITIES.clientReady` is `true` in versions that have this.
 
-The Node runtime sends these messages only once `@node-webrtc-rust/sdk` reports the `protocol` of a received data channel. Until then a Node client behaves as before.
+The Node runtime sends these messages too when `@node-webrtc-rust/sdk` 0.34.0 or newer is installed, because that version reports the `protocol` of a received data channel. With an older SDK a Node client stays silent and keeps the old timing.
 
 ## Ending a session
 

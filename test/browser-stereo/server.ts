@@ -15,7 +15,7 @@ import { quatIdentity, vec3Zero } from "@node-webrtc-rust/sdk/mix";
 import { connectBrowserVoiceSession } from "../../src/browser/browser-voice-session.ts";
 import { createNodeWebRtcRuntime } from "../../src/node/index.ts";
 
-// The helpers package depends on its own signaling version (0.13.x); the client runtime
+// The helpers package depends on its own signaling version (0.34.x); the client runtime
 // dependency is older. Resolve the copy helpers uses so server and pod agree.
 const requireFromHere = createRequire(import.meta.url);
 const requireFromHelpers = createRequire(requireFromHere.resolve("@node-webrtc-rust/helpers"));
@@ -36,9 +36,9 @@ function packageVersionOf(entry: string): string {
   }
 }
 const signalingVersion = packageVersionOf(signalingEntry);
-if (!signalingVersion.startsWith("0.13.")) {
+if (!signalingVersion.startsWith("0.34.")) {
   throw new Error(
-    `StereoHarnessSignalingVersionError: helpers uses signaling ${signalingVersion || "unknown"}, expected 0.13.x`,
+    `StereoHarnessSignalingVersionError: helpers uses signaling ${signalingVersion || "unknown"}, expected 0.34.x`,
   );
 }
 const signalingImported = (await import(pathToFileURL(signalingEntry).href)) as Record<string, unknown> & {

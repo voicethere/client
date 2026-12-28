@@ -2,9 +2,10 @@
  * The client's Node runtime against a real @node-webrtc-rust/sdk server peer: what the server
  * receives on voice-control when the runner does not announce the gate.
  *
- * The announced case is covered in Chromium (test/browser-stereo/client-ready.spec.ts). The Node
- * SDK does not report the `protocol` of a data channel it receives (it is always ""), so a Node
- * client cannot see the announcement yet.
+ * With `@node-webrtc-rust/sdk` 0.34.0 or newer the Node runtime reads the `protocol` of the control
+ * channel, so it sends `client_ready_pending` / `client_ready` when the server announces
+ * `client-ready`, and stays silent when it does not. The Chromium side is covered in
+ * test/browser-stereo/client-ready.spec.ts.
  */
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -33,6 +34,8 @@ async function run(options: {
   protocol: string;
   audio: boolean;
   customerContext?: Record<string, unknown>;
+  /** Send the barrier only after `client_ready` arrived (audio_flowing needs RTP first). */
+  afterReady?: boolean;
 }): Promise<Array<Record<string, unknown>>> {
   const peer = await startControlPeer({
     room: options.room,
@@ -60,6 +63,8 @@ async function run(options: {
   toClose.push(session as Closable);
   // The barrier is an application message: it waits for the control channel and goes out after
   // everything the client sends on its own when the channel opens.
+  if (options.afterReady)
+    await waitFor(() => peer.received.some((m) => m.type === "client_ready"));
   session.sendToAgent(BARRIER);
   await waitFor(() => peer.received.some((m) => m.type === BARRIER.type));
   return [...peer.received];
@@ -91,5 +96,52 @@ describe("client_ready against a real server peer (Node runtime)", () => {
       "session_hello",
       BARRIER.type,
     ]);
+  });
+
+  it("runner with the token, audio: at most one pending, then one client_ready", async () => {
+    const received = await run({
+      room: "ready-audio",
+      protocol: "client-ready",
+      audio: true,
+      afterReady: true,
+    });
+    const types = received.map((m) => m.type);
+    const ready = received.filter((m) => m.type === "client_ready");
+    expect(ready).toHaveLength(1);
+    expect(ready[0]?.reason).toBe("audio_flowing");
+    // At most one pending, and it comes before client_ready.
+    expect([
+      ["client_ready", BARRIER.type],
+      ["client_ready_pending", "client_ready", BARRIER.type],
+    ]).toContainEqual(types);
+  });
+
+  it("runner with the token, data-only: client_ready with no_audio, then the barrier", async () => {
+    const received = await run({
+      room: "ready-data",
+      protocol: "client-ready",
+      audio: false,
+    });
+    expect(received.map((m) => m.type)).toEqual(["client_ready", BARRIER.type]);
+    expect(received[0]?.reason).toBe("no_audio");
+  });
+
+  it("session_hello comes first", async () => {
+    const received = await run({
+      room: "ready-hello",
+      protocol: "client-ready",
+      audio: true,
+      customerContext: CUSTOMER_CONTEXT,
+      afterReady: true,
+    });
+    const types = received.map((m) => m.type);
+    expect(types[0]).toBe("session_hello");
+    expect(types.filter((t) => t !== "client_ready_pending")).toEqual([
+      "session_hello",
+      "client_ready",
+      BARRIER.type,
+    ]);
+    expect(types.filter((t) => t === "client_ready")).toHaveLength(1);
+    expect(types[types.length - 1]).toBe(BARRIER.type);
   });
 });
