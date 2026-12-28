@@ -11,6 +11,7 @@ type Win = {
     sessionId: string,
     preferStereoPlayback: boolean | undefined,
     peerId: string,
+    dataOnly?: boolean,
   ): Promise<void>;
   __sendToAgent(payload: Record<string, unknown>): void;
   __close(): Promise<void>;
@@ -31,12 +32,14 @@ async function connectAndBarrier(
   page: import("@playwright/test").Page,
   room: string,
   protocol: string,
+  dataOnly = false,
 ): Promise<string[]> {
-  peer = await startControlPeer({ room, protocol, audio: true });
+  peer = await startControlPeer({ room, protocol, audio: !dataOnly });
   await page.goto("/page.html");
   await page.evaluate(
-    ([u, s, id]) => (window as unknown as Win).__connect(u, s, undefined, id),
-    [peer.wsUrl, room, `client-${room}`] as const,
+    ([u, s, id, d]) =>
+      (window as unknown as Win).__connect(u, s, undefined, id, d),
+    [peer.wsUrl, room, `client-${room}`, dataOnly] as const,
   );
   // An application message goes out after everything the client sends on its own at channel open.
   await page.evaluate(
@@ -85,6 +88,25 @@ test("Chromium: a runner without the token gets neither message", async ({
   const types = await connectAndBarrier(page, "ready-browser-legacy", "");
   expect(types).toEqual([BARRIER]);
   // Give a late message a chance, then check again: a later ready would be a failure of the same rule.
+  await page.waitForTimeout(1500);
+  expect(peer!.received.map((m) => String(m.type))).toEqual([BARRIER]);
+});
+
+test("Chromium: a data-only session with the token sends client_ready with reason no_audio before application messages", async ({
+  page,
+}) => {
+  await connectAndBarrier(page, "ready-browser-data", "client-ready", true);
+  expect(peer!.received.map((m) => String(m.type))).toEqual([
+    "client_ready",
+    BARRIER,
+  ]);
+  expect(peer!.received[0]?.reason).toBe("no_audio");
+});
+
+test("Chromium: a data-only session without the token gets neither message", async ({
+  page,
+}) => {
+  await connectAndBarrier(page, "ready-browser-data-legacy", "", true);
   await page.waitForTimeout(1500);
   expect(peer!.received.map((m) => String(m.type))).toEqual([BARRIER]);
 });
