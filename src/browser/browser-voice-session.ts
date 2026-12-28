@@ -2163,7 +2163,12 @@ export async function connectBrowserVoiceSession(
         send: (message) => {
           // Straight to the open control channel, not through the queue of application messages.
           const channel = controlChannel;
-          if (!isPcCurrent() || !channel || channel.readyState !== "open") {
+          if (
+            !isPcCurrent() ||
+            !channel ||
+            channel.readyState !== "open" ||
+            !controlChannelSupportsClientReady(channel.protocol)
+          ) {
             return;
           }
           try {
@@ -3256,6 +3261,7 @@ export async function connectBrowserVoiceSession(
       const localWs = ws;
       controlChannel = null;
       syncChannel = null;
+      disposeClientReady();
       if (!asyncOwnsPeerClose) {
         pc = null;
       }
@@ -3364,6 +3370,7 @@ export async function connectBrowserVoiceSession(
         const localWs = ws;
         controlChannel = null;
         syncChannel = null;
+        disposeClientReady();
         pc = null;
         ws = null;
         agentTextReveal?.dispose();

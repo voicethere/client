@@ -63,6 +63,12 @@ test("Chromium: the runner announces the gate, the client says it can hear once,
     )
     .toBe(1);
   const all = peer!.received.map((m) => String(m.type));
+  expect(["client_ready_pending", "client_ready"]).toContain(all[0]);
+  expect(all.indexOf("test_barrier")).toBeGreaterThan(
+    all.indexOf("client_ready_pending") === -1
+      ? all.indexOf("client_ready")
+      : all.indexOf("client_ready_pending"),
+  );
   expect(all.filter((t) => t === "client_ready")).toHaveLength(1);
   expect(
     all.filter((t) => t === "client_ready_pending").length,

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Voice and data sessions tell the runner when the client can hear, so the agent can start its session at that moment instead of after a fixed wait. When the runner announces it in the `protocol` of the `voice-control` channel (`client-ready`), the browser client sends `client_ready_pending` when the channel opens and one `client_ready` (reason `audio_playing`, `audio_flowing` or `no_audio`) once audio plays. With a blocked audio element it waits until playback starts. Runners that do not announce it get no new messages. `CLIENT_CAPABILITIES.clientReady` reports the feature. The Node runtime sends the messages once `@node-webrtc-rust/sdk` exposes the channel's `protocol`.
+- Voice and data sessions tell the runner when the client can hear, so the agent can start its session at that moment instead of after a fixed wait. When the runner announces it in the `protocol` of the `voice-control` channel (`client-ready`), the browser client sends `client_ready_pending` when the channel opens and one `client_ready` (reason `audio_playing`, `audio_flowing` or `no_audio`) once it can hear (sessions without audio send it right away, with reason `no_audio`). With a blocked audio element it waits until playback starts. Runners that do not announce it get no new messages. `CLIENT_CAPABILITIES.clientReady` reports the feature. The Node runtime sends the messages once `@node-webrtc-rust/sdk` exposes the channel's `protocol`.
 
 ## [0.30.0] - 2026-12-25
 
