@@ -64,21 +64,31 @@ async function run(options: {
   // The barrier is an application message: it waits for the control channel and goes out after
   // everything the client sends on its own when the channel opens.
   if (options.afterReady)
-    await waitFor(() => peer.received.some((m) => m.type === "client_ready"));
+    await waitFor(
+      "client_ready",
+      () => peer.received.some((m) => m.type === "client_ready"),
+      peer.received,
+    );
   session.sendToAgent(BARRIER);
-  await waitFor(() => peer.received.some((m) => m.type === BARRIER.type));
+  await waitFor(
+    "the barrier message",
+    () => peer.received.some((m) => m.type === BARRIER.type),
+    peer.received,
+  );
   return [...peer.received];
 }
 
 async function waitFor(
+  what: string,
   predicate: () => boolean,
+  received: Array<Record<string, unknown>>,
   timeoutMs = 20_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline)
       throw new Error(
-        "timed out waiting for the barrier message on voice-control",
+        `timed out after ${timeoutMs} ms waiting for ${what} on voice-control; received: ${JSON.stringify(received.map((m) => m.type))}`,
       );
     await new Promise((r) => setTimeout(r, 25));
   }
