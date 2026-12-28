@@ -9,6 +9,10 @@ describe("CLIENT_CAPABILITIES", () => {
     expect(CLIENT_CAPABILITIES.iceTransportPolicy).toBe(true);
   });
 
+  it("advertises clientReady", () => {
+    expect(CLIENT_CAPABILITIES.clientReady).toBe(true);
+  });
+
   it("advertises startSessionAbortSignal from source module", () => {
     expect(CLIENT_CAPABILITIES.startSessionAbortSignal).toBe(true);
   });

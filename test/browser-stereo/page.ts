@@ -3,9 +3,10 @@ import { getDefaultBrowserRuntime } from "../../src/browser/webrtc-runtime.ts";
 
 type W = Window & {
   __lastAnswerSdp?: string;
-  __connect?: (wsUrl: string, sessionId: string, preferStereoPlayback?: boolean, peerId?: string) => Promise<void>;
+  __connect?: (wsUrl: string, sessionId: string, preferStereoPlayback?: boolean, peerId?: string, dataOnly?: boolean) => Promise<void>;
   __measure?: (ms: number) => Promise<{ leftRms: number; rightRms: number; channelCount: number }>;
   __close?: () => Promise<void>;
+  __sendToAgent?: (payload: Record<string, unknown>) => void;
   __sessionErrors?: Array<{ code: string; message: string; recoverable?: boolean }>;
   __reconnects?: number;
   __connectionState?: () => string;
@@ -17,11 +18,13 @@ let session: { close?: () => unknown; disconnect?: () => unknown } | null = null
 w.__sessionErrors = [];
 w.__reconnects = 0;
 
-w.__connect = async (wsUrl, sessionId, preferStereoPlayback, peerId = "client-browser") => {
-  audio = document.createElement("audio");
-  audio.autoplay = true;
-  audio.muted = true;
-  document.body.appendChild(audio);
+w.__connect = async (wsUrl, sessionId, preferStereoPlayback, peerId = "client-browser", dataOnly = false) => {
+  audio = dataOnly ? null : document.createElement("audio");
+  if (audio) {
+    audio.autoplay = true;
+    audio.muted = true;
+    document.body.appendChild(audio);
+  }
 
   const base = getDefaultBrowserRuntime();
   const Native = base.RTCPeerConnection;
@@ -41,7 +44,7 @@ w.__connect = async (wsUrl, sessionId, preferStereoPlayback, peerId = "client-br
   session = (await connectBrowserVoiceSession({
     credentials: {
       session_id: sessionId,
-      mode: "voice+data",
+      mode: dataOnly ? "data-only" : "voice+data",
       join_token: "",
       signaling_url: wsUrl,
       room_id: sessionId,
@@ -50,8 +53,8 @@ w.__connect = async (wsUrl, sessionId, preferStereoPlayback, peerId = "client-br
     } as never,
     peerId,
     // No device in headless: falls back to a silent synthetic mic, which the host needs to start the voice client.
-    requestMic: true,
-    audioElement: audio,
+    requestMic: !dataOnly,
+    ...(audio ? { audioElement: audio } : {}),
     ...(preferStereoPlayback === undefined ? {} : { preferStereoPlayback }),
     runtime,
     onReconnecting: () => {
@@ -63,6 +66,7 @@ w.__connect = async (wsUrl, sessionId, preferStereoPlayback, peerId = "client-br
   })) as never;
   w.__connectionState = () => (session as unknown as { getConnectionState(): string }).getConnectionState();
 
+  if (!audio) return;
   const deadline = Date.now() + 20_000;
   for (;;) {
     const s = audio.srcObject as MediaStream | null;
@@ -110,6 +114,10 @@ w.__measure = async (ms) => {
   const channelCount = source.channelCount;
   await ctx.close();
   return { leftRms: Math.sqrt(sL / n), rightRms: Math.sqrt(sR / n), channelCount };
+};
+
+w.__sendToAgent = (payload) => {
+  (session as unknown as { sendToAgent(payload: Record<string, unknown>): void }).sendToAgent(payload);
 };
 
 w.__close = async () => {

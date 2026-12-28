@@ -64,8 +64,8 @@
     "@node-webrtc-rust/signaling": "0.7.4"
   },
   "devDependencies": {
-    "@node-webrtc-rust/helpers": "0.13.1",
-    "@node-webrtc-rust/sdk": "0.13.1",
+    "@node-webrtc-rust/helpers": "0.34.0",
+    "@node-webrtc-rust/sdk": "0.34.0",
     "@playwright/test": "1.62.1",
     "@types/node": "22.20.1",
     "@types/ws": "8.5.14",

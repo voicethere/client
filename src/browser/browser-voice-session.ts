@@ -91,6 +91,11 @@ import {
   playAudioElement,
   type AudioPlaybackState,
 } from "./audio-playback.js";
+import {
+  controlChannelSupportsClientReady,
+  createClientReadySignal,
+  type ClientReadySignal,
+} from "./client-ready.js";
 
 export type { AudioPlaybackState } from "./audio-playback.js";
 
@@ -660,8 +665,20 @@ export async function connectBrowserVoiceSession(
       /* ignore */
     }
   };
+  /** The ready signal of the current peer connection; it acts only while that connection is current. */
+  let clientReady: {
+    signal: ClientReadySignal;
+    isPcCurrent: () => boolean;
+    dispose: () => void;
+  } | null = null;
+  const disposeClientReady = (): void => {
+    const previous = clientReady;
+    clientReady = null;
+    previous?.dispose();
+  };
   const setAudioPlaybackState = (state: AudioPlaybackState): void => {
     audioPlaybackState = state;
+    if (clientReady?.isPcCurrent()) clientReady.signal.onPlaybackState(state);
     options.onAudioPlayback?.(state);
   };
   const attemptInboundAudioPlayback = async (): Promise<void> => {
@@ -1878,6 +1895,7 @@ export async function connectBrowserVoiceSession(
     if (outageStartMs !== null) outageRestoreEligible = true;
     controlChannel = null;
     syncChannel = null;
+    disposeClientReady();
     const localPc = pc;
     activePcGeneration = 0;
     clearPendingIceGenerations();
@@ -2008,7 +2026,11 @@ export async function connectBrowserVoiceSession(
     reportUnsentMessages(failed);
   };
 
-  const wireControl = (channel: RTCDataChannel, isPcCurrent: () => boolean) => {
+  const wireControl = (
+    channel: RTCDataChannel,
+    isPcCurrent: () => boolean,
+    readySignal: ClientReadySignal,
+  ) => {
     bindDataChannel(
       channel,
       {
@@ -2034,8 +2056,14 @@ export async function connectBrowserVoiceSession(
               );
             }
           } finally {
-            // After the hello, which the agent's start depends on.
-            flushQueuedControlMessages(openChannel);
+            try {
+              // After the hello, before any application message.
+              readySignal.onControlOpen(
+                controlChannelSupportsClientReady(openChannel.protocol),
+              );
+            } finally {
+              flushQueuedControlMessages(openChannel);
+            }
           }
         },
       },
@@ -2127,9 +2155,60 @@ export async function connectBrowserVoiceSession(
         !replacementBlockedResult;
       logOfferStep(step);
 
+      disposeClientReady();
+      let removeUnmuteListener: (() => void) | null = null;
+      const readySignal = createClientReadySignal({
+        hasAudio: /^m=audio /m.test(sdp.sdp ?? ""),
+        needsPlayback: playbackAudioElement !== null,
+        send: (message) => {
+          // Straight to the open control channel, not through the queue of application messages.
+          const channel = controlChannel;
+          if (
+            !isPcCurrent() ||
+            !channel ||
+            channel.readyState !== "open" ||
+            !controlChannelSupportsClientReady(channel.protocol)
+          ) {
+            return;
+          }
+          try {
+            channel.send(JSON.stringify(message));
+          } catch (error: unknown) {
+            debug?.warn(
+              "dc",
+              "client_ready_send_failed",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
+      });
+      clientReady = {
+        signal: readySignal,
+        isPcCurrent,
+        dispose: () => {
+          removeUnmuteListener?.();
+          removeUnmuteListener = null;
+        },
+      };
+
       localPc.ontrack = (event) => {
         if (!isPcCurrent()) return;
         if (event.track.kind !== "audio") return;
+        if (event.track.muted !== true) {
+          readySignal.onAudioFlowing();
+        } else if (typeof event.track.addEventListener === "function") {
+          const track = event.track;
+          const onUnmute = (): void => {
+            removeUnmuteListener?.();
+            if (isPcCurrent()) readySignal.onAudioFlowing();
+          };
+          removeUnmuteListener?.();
+          track.addEventListener("unmute", onUnmute);
+          removeUnmuteListener = () => {
+            track.removeEventListener("unmute", onUnmute);
+            removeUnmuteListener = null;
+          };
+        }
         const stream = event.streams[0] ?? new MediaStream([event.track]);
         if (playbackAudioElement) {
           playbackAudioElement.srcObject = stream;
@@ -2143,7 +2222,7 @@ export async function connectBrowserVoiceSession(
       localPc.ondatachannel = (event) => {
         if (!isPcCurrent()) return;
         if (event.channel.label === VOICE_CONTROL_CHANNEL_LABEL) {
-          wireControl(event.channel, isPcCurrent);
+          wireControl(event.channel, isPcCurrent, readySignal);
         } else if (event.channel.label === VOICE_SYNC_CHANNEL_LABEL) {
           wireSync(event.channel, isPcCurrent);
         }
@@ -3182,6 +3261,7 @@ export async function connectBrowserVoiceSession(
       const localWs = ws;
       controlChannel = null;
       syncChannel = null;
+      disposeClientReady();
       if (!asyncOwnsPeerClose) {
         pc = null;
       }
@@ -3290,6 +3370,7 @@ export async function connectBrowserVoiceSession(
         const localWs = ws;
         controlChannel = null;
         syncChannel = null;
+        disposeClientReady();
         pc = null;
         ws = null;
         agentTextReveal?.dispose();

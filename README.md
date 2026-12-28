@@ -89,6 +89,17 @@ After a reconnect, the same applies to the new connection. Once a channel has be
 
 `identify` does not throw when only its message to the agent cannot be sent; the user is still attached. To see whether messages can go out now, check `getConnectionStatus().controlChannelOpen`. `sendSyncBinary` never waits: it throws until its own channel is open.
 
+## The client tells the runner when it can hear
+
+A voice agent should not start talking before the caller's audio output works, or the first words get lost. When the agent runner announces that it waits for the client (it lists `client-ready` in the `protocol` of the `voice-control` data channel), the client sends two small JSON messages on that channel:
+
+- `{ "type": "client_ready_pending" }` as the first message after the channel opens, when the session has audio and the client is not ready yet. It tells the runner to keep waiting.
+- `{ "type": "client_ready", "reason": "..." }` once, when the client can hear. The reason is `audio_playing` when the audio element is playing, `audio_flowing` when the remote audio track delivers audio and the session has no audio element, and `no_audio` for a data-only session, where it goes out as soon as the channel opens.
+
+If you pass an `audioElement` and the browser blocks playback, `client_ready` waits until `onAudioPlayback` reports `playing`, for example after `unlockAudioPlayback()`. If `session_hello` is sent (you set `customerContext`), it goes out first. The client sends nothing when the runner does not announce this, so older runners see no new messages. `CLIENT_CAPABILITIES.clientReady` is `true` in versions that have this.
+
+The Node runtime sends these messages too when `@node-webrtc-rust/sdk` 0.34.0 or newer is installed, because that version reports the `protocol` of a received data channel. With an older SDK a Node client stays silent and keeps the old timing.
+
 ## Ending a session
 
 | Action                | API                                                                               | Server `end_reason`   |
