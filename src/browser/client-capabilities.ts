@@ -10,6 +10,8 @@ export const CLIENT_CAPABILITIES = {
    * Consumers must not assume this until the published package version exports it.
    */
   startSessionAbortSignal: true,
+  /** Voice sessions send client_ready_pending / client_ready when the runner announces it waits for them. */
+  clientReady: true,
 } as const;
 
 export type ClientCapabilities = typeof CLIENT_CAPABILITIES;

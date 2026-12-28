@@ -6,6 +6,7 @@ type W = Window & {
   __connect?: (wsUrl: string, sessionId: string, preferStereoPlayback?: boolean, peerId?: string) => Promise<void>;
   __measure?: (ms: number) => Promise<{ leftRms: number; rightRms: number; channelCount: number }>;
   __close?: () => Promise<void>;
+  __sendToAgent?: (payload: Record<string, unknown>) => void;
   __sessionErrors?: Array<{ code: string; message: string; recoverable?: boolean }>;
   __reconnects?: number;
   __connectionState?: () => string;
@@ -110,6 +111,10 @@ w.__measure = async (ms) => {
   const channelCount = source.channelCount;
   await ctx.close();
   return { leftRms: Math.sqrt(sL / n), rightRms: Math.sqrt(sR / n), channelCount };
+};
+
+w.__sendToAgent = (payload) => {
+  (session as unknown as { sendToAgent(payload: Record<string, unknown>): void }).sendToAgent(payload);
 };
 
 w.__close = async () => {
